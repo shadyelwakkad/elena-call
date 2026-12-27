@@ -32,6 +32,7 @@ button, .button, #alarm { font: inherit; font-weight: 600; color: var(--ink); ba
 button:active, .button:active, #alarm:active { filter: brightness(1.2); }
 button:disabled { opacity: .5; }
 :focus-visible { outline: 3px solid var(--lamp); outline-offset: 3px; }
+#talk .alarms { flex-basis: 100%; }
 .quiet { background: none; color: var(--dim); font-weight: 400; }
 #alarm { background: var(--lamp); color: #35140f; }
 .round { width: 78px; height: 78px; border-radius: 50%; padding: 0; display: grid; place-items: center; }

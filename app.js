@@ -340,7 +340,17 @@ async function copy(button, value) {
   try { await navigator.clipboard.writeText(value); button.textContent = "اتنسخ"; } catch { button.textContent = "ما اتنسخش"; }
   setTimeout(() => { button.textContent = label; }, 1800);
 }
-$("setup").onclick = () => $("sheet").showModal();
+for (const b of document.querySelectorAll(".alarms")) b.onclick = () => $("sheet").showModal();
+$("send-links").onclick = async (e) => {
+  const b = e.currentTarget, label = b.textContent;
+  b.disabled = true;
+  b.textContent = "ثانية...";
+  try {
+    await cloud({ op: "send_links", alarm: keys.alarm }, 20_000);
+    b.textContent = "وصلوك على تليجرام";
+  } catch { b.textContent = "ما اتبعتوش. جرّب تاني."; }
+  setTimeout(() => { b.disabled = false; b.textContent = label; }, 4000);
+};
 $("close").onclick = () => $("sheet").close();
 $("copy-get").onclick = (e) => copy(e.currentTarget, link(""));
 $("copy-done").onclick = (e) => copy(e.currentTarget, link("&done=1"));
