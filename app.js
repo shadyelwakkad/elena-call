@@ -2,7 +2,7 @@
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
-const VERSION = "9"; // the same as in version.txt and in the links of index.html
+const VERSION = "10"; // the same as in version.txt and in the links of index.html
 const onHome = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const $ = (id) => document.getElementById(id);
 
@@ -394,11 +394,11 @@ $("skip").onclick = () => rest();
 const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
 const DEVICE = { laptop: "اللابتوب", pc: "البيسي" };
 const PLACE = { home: "البيت", uni: "الجامعة", work: "الشغل", gym: "الجيم" };
-const KIND = { wake: "صحيان", call: "مكالمة", remind: "" };
+const KIND = { wake: "صحيان", call: "مكالمة", letter: "رسالة مقفولة لنفسك في المستقبل", remind: "" };
 const REPEAT = { none: "مرة واحدة", daily: "كل يوم", weekly: "كل أسبوع" };
 const PROBLEM = { past: "الوقت ده عدى.", gone: "دي مش موجودة خلاص. اقفل الصفحة وافتحها.", not_connected: WHY.not_connected };
 // The time is already on the owner's clock, so it is shown as it is, whatever the phone's zone.
-const when = (at) => new Intl.DateTimeFormat("ar-EG", { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit", timeZone: "UTC" }).format(new Date(`${at}Z`));
+const when = (at) => new Intl.DateTimeFormat("ar-EG", { weekday: "long", day: "numeric", month: "long", ...(at.startsWith(String(new Date().getFullYear())) ? {} : { year: "numeric" }), hour: "numeric", minute: "2-digit", timeZone: "UTC" }).format(new Date(`${at}Z`));
 
 function item(text, detail, edit) {
   const row = el("li");
@@ -408,7 +408,7 @@ function item(text, detail, edit) {
   return row;
 }
 
-// One editor for both lists. save and remove return a promise.
+// One editor for both lists. save and remove return a promise. Without save it can only be removed.
 function editor({ row, open, text, extra = [], save, remove, removed }) {
   const box = el("textarea", { value: text, dir: "auto", rows: Math.min(6, 2 + Math.floor(text.length / 40)), maxLength: 500 });
   box.setAttribute("aria-label", "الكلام");
@@ -429,8 +429,8 @@ function editor({ row, open, text, extra = [], save, remove, removed }) {
     if (!sure && !removed) { sure = true; drop.textContent = "متأكد؟ امسح"; return; }
     run(drop, remove, () => removed ? removed(row) : row.remove());
   };
-  const buttons = [keep, cancel, drop];
-  const form = el("form", { className: "edit" }, box, ...extra, el("div", { className: "row" }, ...buttons), note);
+  const buttons = save ? [keep, cancel, drop] : [cancel, drop];
+  const form = el("form", { className: "edit" }, ...(save ? [box, ...extra] : []), el("div", { className: "row" }, ...buttons), note);
   form.onsubmit = (e) => { e.preventDefault(); run(keep, () => save(box.value.trim()), loadControl); };
   return form;
 }
@@ -463,7 +463,7 @@ function reminderItem(r) {
     repeat.setAttribute("aria-label", "التكرار");
     return editor({
       row, open, text: r.text, extra: r.place ? [] : [at, repeat],
-      save: (text) => cloud({ op: "set_reminder", id: r.id, change: { text, ...(r.place ? {} : { at: at.value, repeat: repeat.value }) } }, 45_000),
+      save: r.kind === "letter" ? null : (text) => cloud({ op: "set_reminder", id: r.id, change: { text, ...(r.place ? {} : { at: at.value, repeat: repeat.value }) } }, 45_000),
       remove: () => cloud({ op: "set_reminder", id: r.id }, 45_000),
     });
   });
