@@ -1,0 +1,47 @@
+:root { color-scheme: dark; --ground: #24101a; --deep: #180a12; --ink: #f8ebe4; --dim: #c8a9a6; --wine: #7d2741; --lamp: #f2b98a; --level: 0; --glow: #f2b98a; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body { background: linear-gradient(var(--ground), var(--deep)); background-attachment: fixed; color: var(--ink); font: 17px/1.6 -apple-system, "SF Arabic", "Segoe UI", Tahoma, sans-serif; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; overflow: hidden; }
+main { height: 100%; max-width: 480px; margin: auto; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; justify-items: center; gap: 12px; text-align: center;
+  padding: max(40px, calc(env(safe-area-inset-top) + 24px)) 24px max(32px, calc(env(safe-area-inset-bottom) + 20px)); }
+h1 { font-size: 40px; line-height: 1.2; font-weight: 600; margin: 0; }
+h2 { font-size: 24px; margin: 0; }
+p { margin: 0; }
+#status { color: var(--dim); min-height: 1.6em; }
+#caption { min-height: 4.8em; max-height: 6.4em; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; font-size: 19px; }
+section { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 16px 28px; width: 100%; }
+#home, #install, #connect, form { flex-direction: column; gap: 14px; }
+
+/* A lamp behind a frosted window: it grows with whoever is speaking. */
+#light { position: relative; align-self: center; width: min(68vw, 34vh); aspect-ratio: 1; }
+#light i { position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(circle, var(--glow), transparent 68%); opacity: .3; transform: scale(calc(1 + var(--level) * .5)); transition: transform .12s ease-out, background 1s; }
+#light i:nth-child(2) { inset: 18%; opacity: .55; transform: scale(calc(1 + var(--level) * .35)); }
+#light i:nth-child(3) { inset: 36%; background: #fff3e4; opacity: .92; filter: blur(9px); transform: scale(calc(1 + var(--level) * .22)); }
+body[data-state=idle] #light i { opacity: .2; }
+body[data-state=idle] #light i:nth-child(3) { background: var(--glow); opacity: .75; }
+body[data-state=wait] #light { animation: breathe 2.2s ease-in-out infinite; }
+@keyframes breathe { 50% { opacity: .45; } }
+body[data-mood=happy], body[data-mood=excited] { --glow: #ffb066; }
+body[data-mood=sad], body[data-mood=tired] { --glow: #a9a3e0; }
+body[data-mood=stressed] { --glow: #8fc7bd; }
+
+button, .button, #alarm { font: inherit; font-weight: 600; color: var(--ink); background: var(--wine); border: 0; border-radius: 16px; min-height: 52px; padding: 10px 24px; text-decoration: none; display: inline-block; cursor: pointer; touch-action: manipulation; }
+button:active, .button:active, #alarm:active { filter: brightness(1.2); }
+button:disabled { opacity: .5; }
+:focus-visible { outline: 3px solid var(--lamp); outline-offset: 3px; }
+.quiet { background: none; color: var(--dim); font-weight: 400; }
+#alarm { background: var(--lamp); color: #35140f; }
+.round { width: 78px; height: 78px; border-radius: 50%; padding: 0; display: grid; place-items: center; }
+.round svg { width: 34px; fill: currentColor; }
+#call { background: #2f8f5b; color: #fff; }
+.stop { background: #cf3342; color: #fff; }
+.soft { background: #4b2a38; }
+.soft[aria-pressed=true] { background: var(--ink); color: var(--ground); }
+input { font: inherit; font-size: 30px; letter-spacing: .3em; text-align: center; width: 230px; padding: 10px; border-radius: 16px; border: 2px solid var(--wine); background: var(--deep); color: var(--ink); -webkit-user-select: text; user-select: text; }
+form { display: flex; align-items: center; }
+dialog { width: min(92vw, 420px); border: 0; border-radius: 24px; background: #3a1c2a; color: var(--ink); padding: 24px; text-align: center; }
+dialog[open] { display: grid; gap: 14px; }
+dialog::backdrop { background: #0c0408b0; }
+@media (max-height: 600px) { #caption { min-height: 1.6em; max-height: 3.2em; } h1 { font-size: 30px; } }
+@media (prefers-reduced-motion: reduce) { #light, #light i { animation: none !important; transition: none; } }

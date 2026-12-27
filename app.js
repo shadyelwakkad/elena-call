@@ -1,0 +1,300 @@
+// The call screen. It holds one key for this phone, given after the code from Telegram. Everything else stays in the cloud.
+const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
+const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
+const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
+const $ = (id) => document.getElementById(id);
+
+const store = {
+  get: () => { try { return JSON.parse(localStorage.getItem("elena") || "null"); } catch { return null; } },
+  set: (v) => { try { v ? localStorage.setItem("elena", JSON.stringify(v)) : localStorage.removeItem("elena"); } catch { /* private mode */ } },
+};
+let keys = store.get();
+let call = null;
+
+async function cloud(body, ms = 110_000) {
+  const r = await fetch(CLOUD, { method: "POST", headers: { "Content-Type": "application/json", ...(keys ? { Authorization: `Bearer ${keys.call}` } : {}) }, body: JSON.stringify(body), signal: AbortSignal.timeout(ms) });
+  const data = await r.json().catch(() => ({}));
+  if (r.ok) return data;
+  if (r.status === 401) { keys = null; store.set(null); }
+  throw Object.assign(new Error(data.error || "failed"), { code: data.error || "failed" });
+}
+
+function say(status) { $("status").textContent = status; }
+function show(name) { for (const id of ["install", "connect", "home", "talk"]) $(id).hidden = id !== name; }
+function rest(message) {
+  document.body.dataset.state = "idle";
+  delete document.body.dataset.mood;
+  $("light").style.setProperty("--level", 0);
+  $("caption").textContent = "";
+  show(keys ? "home" : "connect");
+  say(message ?? (keys ? "مستنياك" : "نتوصل مرة واحدة بس، بكود على تليجرام"));
+}
+
+const toB64 = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer)));
+const fromB64 = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+const levelOf = (pcm) => { let sum = 0; for (const x of pcm) sum += x * x; return Math.sqrt(sum / (pcm.length || 1)) / 32768; };
+
+class Call {
+  constructor() {
+    this.sources = new Set();
+    this.playAt = 0;
+    this.heard = this.said = "";
+    this.fails = 0;
+    this.herTurn = false;
+    // Inside the tap, or iOS keeps the sound off.
+    if (navigator.audioSession) navigator.audioSession.type = "play-and-record";
+    this.audio = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
+    this.audio.resume();
+  }
+
+  async start() {
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    if (this.over) return this.release();
+    this.stream.getAudioTracks()[0].onended = () => this.end("المايك وقف. كلمني تاني.");
+    await this.audio.audioWorklet.addModule("worklet.js");
+    if (this.over) return this.release();
+    this.mic = new AudioWorkletNode(this.audio, "mic", { numberOfOutputs: 1 });
+    this.mic.port.onmessage = (e) => this.onMic(e.data);
+    this.audio.createMediaStreamSource(this.stream).connect(this.mic);
+    this.mic.connect(this.audio.destination); // silent, but Safari runs only what is connected
+    this.stayAwake();
+    this.ticker = setInterval(() => this.tick(), 100);
+    await this.connect();
+  }
+
+  async stayAwake() {
+    try { this.lock = await navigator.wakeLock?.request("screen"); } catch { /* the screen may lock */ }
+    if (this.over) this.lock?.release().catch(() => {});
+  }
+
+  async connect() {
+    this.ready = false;
+    this.moving = false;
+    const { token, setup } = await cloud({ op: "start", handle: this.handle }, 25_000);
+    if (this.over) return;
+    const ws = this.ws = new WebSocket(`${LIVE}?access_token=${encodeURIComponent(token)}`);
+    ws.binaryType = "arraybuffer";
+    ws.onopen = () => ws.send(JSON.stringify({ setup }));
+    ws.onmessage = (e) => { if (ws === this.ws) this.onMessage(JSON.parse(typeof e.data === "string" ? e.data : new TextDecoder().decode(e.data))); };
+    ws.onclose = (e) => { if (ws === this.ws && !this.over) { this.report(`closed ${e.code} ${e.reason}`); this.again(); } };
+    clearTimeout(this.slow);
+    this.slow = setTimeout(() => { if (ws === this.ws && !this.ready && !this.over) { this.report("no answer to setup"); this.again(); } }, 12_000);
+  }
+
+  // There is no console on a phone: what went wrong goes to the function's log, without any words from the talk.
+  report(what) { cloud({ op: "trouble", what: `${what}; ready ${this.ready}, try ${this.fails}, sound ${this.audio.state} ${this.audio.sampleRate}` }).catch(() => {}); }
+
+  // Google closes the line every ten minutes or so, and the phone changes networks. The talk goes on where it was.
+  async again() {
+    const old = this.ws;
+    this.ws = null;
+    this.ready = false;
+    this.herTurn = false;
+    clearTimeout(this.slow);
+    old?.close();
+    if (++this.fails > 4) return this.end("الخط فصل. جرّب تكلمني تاني.");
+    if (this.fails > 2) this.handle = undefined; // the saved place may be what is failing
+    say("ثانية، برجعلك...");
+    await new Promise((done) => setTimeout(done, (this.fails - 1) * 1000));
+    if (this.over) return;
+    try { await this.connect(); } catch (e) { if (!this.over) keys ? this.again() : this.end(); }
+  }
+
+  send(message) { if (this.ready && this.ws?.readyState === 1) this.ws.send(JSON.stringify(message)); }
+
+  onMic({ pcm, level }) {
+    this.micLevel = level;
+    if (this.muted || (this.duet && (this.playing || this.herTurn))) return;
+    this.send({ realtimeInput: { audio: { data: toB64(pcm), mimeType: "audio/pcm;rate=16000" } } });
+  }
+
+  onMessage(m) {
+    if (m.setupComplete) {
+      this.ready = true;
+      clearTimeout(this.slow);
+      say("");
+      if (!this.greeted) { this.greeted = true; this.send({ realtimeInput: { text: HELLO } }); }
+      return;
+    }
+    if (m.sessionResumptionUpdate?.resumable) this.handle = m.sessionResumptionUpdate.newHandle;
+    if (m.goAway) this.moving = true;
+    for (const c of m.toolCall?.functionCalls ?? []) this.tool(c);
+    const s = m.serverContent;
+    if (!s) return;
+    this.fails = 0;
+    if (s.interrupted) this.hush();
+    if (s.inputTranscription?.text) this.heard += s.inputTranscription.text;
+    if (s.outputTranscription?.text) {
+      this.said += s.outputTranscription.text;
+      $("caption").textContent = this.said.slice(-170);
+    }
+    for (const p of s.modelTurn?.parts ?? []) if (p.inlineData?.data) { this.herTurn = true; this.play(p.inlineData.data); }
+    if (s.turnComplete || s.interrupted) {
+      this.herTurn = false;
+      const [user, reply] = [this.heard.trim(), this.said.trim()];
+      this.heard = this.said = "";
+      if (user && reply) cloud({ op: "save_turn", user, reply }).catch(() => {});
+    }
+  }
+
+  get playing() { return this.sources.size > 0; }
+
+  play(b64) {
+    const pcm = new Int16Array(fromB64(b64).buffer);
+    if (!pcm.length || this.over) return;
+    const buffer = this.audio.createBuffer(1, pcm.length, 24000);
+    const samples = buffer.getChannelData(0);
+    for (let i = 0; i < pcm.length; i++) samples[i] = pcm[i] / 32768;
+    const node = this.audio.createBufferSource();
+    node.buffer = buffer;
+    node.connect(this.audio.destination);
+    const now = this.audio.currentTime;
+    if (this.playAt < now + 0.02) this.playAt = now + 0.08; // a little ahead, so a slow moment is not heard
+    node.start(this.playAt);
+    const piece = { node, from: this.playAt, level: levelOf(pcm) };
+    this.playAt += buffer.duration;
+    this.sources.add(piece);
+    node.onended = () => this.sources.delete(piece);
+  }
+
+  hush() {
+    for (const { node } of this.sources) { node.onended = null; node.stop(); }
+    this.sources.clear();
+    this.playAt = 0;
+  }
+
+  async tool({ id, name, args = {} }) {
+    let result = "ok";
+    const quiet = name === "set_mood" || name === "end_conversation";
+    if (name === "set_mood") document.body.dataset.mood = args.mood;
+    else if (name === "end_conversation") this.ending = Date.now();
+    else if (name === "sing_together") {
+      this.duet = Boolean(args.on);
+      if (this.duet) result = "ok: the owner's voice does not cut you off while you sing. Sing now, a few lines at a time.";
+    } else {
+      this.busy = (this.busy ?? 0) + 1;
+      try {
+        result = (await cloud({ op: "tool", name, args })).text;
+        if (name === "wake_me" && args.action === "set" && result.startsWith("saved")) alarmWaiting(true);
+      } catch (e) { result = "error: the cloud did not answer"; }
+      this.busy--;
+    }
+    this.send({ toolResponse: { functionResponses: [{ id, name, response: { result }, ...(quiet ? { scheduling: "SILENT" } : {}) }] } });
+  }
+
+  tick() {
+    const now = this.audio.currentTime;
+    const speaking = [...this.sources].find((p) => p.from <= now && now < p.from + p.node.buffer.duration);
+    const level = speaking ? speaking.level * 4 : this.muted ? 0 : (this.micLevel ?? 0) * 3;
+    $("light").style.setProperty("--level", Math.min(1, level).toFixed(2));
+    document.body.dataset.state = !this.ready || this.busy ? "wait" : "talk";
+    const settled = !this.playing && !this.herTurn;
+    if (this.ending && ((settled && Date.now() - this.ending > 800) || Date.now() - this.ending > 12_000)) return this.end();
+    if (this.moving && settled && !this.busy) { this.moving = false; this.again(); }
+  }
+
+  back() {
+    if (this.audio.state !== "running") this.audio.resume().catch(() => {});
+    this.stayAwake();
+    if (this.ready && this.ws?.readyState !== 1) this.again();
+  }
+
+  release() {
+    this.stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    this.audio.close().catch(() => {});
+    this.lock?.release().catch(() => {});
+  }
+
+  end(message) {
+    if (this.over) return;
+    this.over = true;
+    clearInterval(this.ticker);
+    clearTimeout(this.slow);
+    this.ws?.close();
+    this.hush();
+    this.release();
+    call = null;
+    rest(message);
+  }
+}
+
+function alarmWaiting(on) {
+  try { on ? localStorage.setItem("elena-alarm", Date.now()) : localStorage.removeItem("elena-alarm"); } catch { /* no storage */ }
+  $("alarm").hidden = !on;
+}
+
+const WHY = {
+  NotAllowedError: "محتاجة إذن المايك. لو رفضته، اقفلني وافتحني تاني ودوس Allow.",
+  NotFoundError: "مش لاقية مايك.",
+  not_connected: "التليفون ده مش متوصل. ابعت كود جديد.",
+};
+
+$("call").onclick = async () => {
+  if (call) return;
+  const mine = call = new Call();
+  show("talk");
+  $("mute").setAttribute("aria-pressed", false);
+  document.body.dataset.state = "wait";
+  say("بتصل بيها...");
+  try { await mine.start(); } catch (e) {
+    mine.report(`start ${e.name}: ${e.message}`);
+    mine.end(WHY[e.name] ?? WHY[e.code] ?? "مش عارفة أوصل دلوقتي. جرّب كمان شوية.");
+  }
+};
+$("end").onclick = () => call?.end();
+$("mute").onclick = () => {
+  if (!call) return;
+  call.muted = !call.muted;
+  if (call.muted) call.send({ realtimeInput: { audioStreamEnd: true } });
+  $("mute").setAttribute("aria-pressed", call.muted);
+  say(call.muted ? "المايك مقفول" : "");
+};
+
+$("ask").onclick = async () => {
+  $("ask").disabled = true;
+  try {
+    await cloud({ op: "ask_code" }, 20_000);
+    say("الكود وصلك على تليجرام");
+    $("form").hidden = false;
+    $("code").focus();
+  } catch (e) {
+    say(e.code === "wait" ? "لسه باعتة كود. استنى دقيقة." : e.code === "too_many" ? "كفاية أكواد النهارده. جرّب بكرة." : "الكود ما اتبعتش. جرّب تاني.");
+    if (e.code === "wait") $("form").hidden = false;
+  }
+  setTimeout(() => { $("ask").disabled = false; }, 5000);
+};
+$("form").onsubmit = async (e) => {
+  e.preventDefault();
+  const code = $("code").value.replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d)).trim();
+  try {
+    keys = await cloud({ op: "use_code", code }, 20_000);
+    store.set(keys);
+    navigator.storage?.persist?.().catch(() => {});
+    $("code").value = "";
+    rest("اتوصلنا. دوس الأخضر وكلمني.");
+  } catch (err) { say(err.code === "wrong" ? "الكود غلط أو وقته عدى" : "النت بيقطع. جرّب تاني."); }
+};
+
+const link = (extra) => `${CLOUD}?alarm=${keys.alarm}${extra}`;
+async function copy(button, value) {
+  const label = button.textContent;
+  try { await navigator.clipboard.writeText(value); button.textContent = "اتنسخ"; } catch { button.textContent = "ما اتنسخش"; }
+  setTimeout(() => { button.textContent = label; }, 1800);
+}
+$("setup").onclick = () => $("sheet").showModal();
+$("close").onclick = () => $("sheet").close();
+$("copy-get").onclick = (e) => copy(e.currentTarget, link(""));
+$("copy-done").onclick = (e) => copy(e.currentTarget, link("&done=1"));
+$("alarm").onclick = () => setTimeout(() => alarmWaiting(false), 1500);
+$("skip").onclick = () => rest();
+
+document.addEventListener("visibilitychange", () => { if (!document.hidden) call?.back(); });
+window.addEventListener("online", () => call?.back());
+
+let waiting = 0;
+try { waiting = Number(localStorage.getItem("elena-alarm")) || 0; } catch { /* no storage */ }
+$("alarm").hidden = Date.now() - waiting > 12 * 3600_000;
+rest();
+// A page in Safari and the same page on the Home Screen keep separate keys, so connect in the one that stays.
+const phone = /iPhone|iPad/.test(navigator.userAgent);
+if (phone && !keys && !navigator.standalone) { show("install"); say(""); }
