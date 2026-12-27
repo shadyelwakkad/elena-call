@@ -2,7 +2,7 @@
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
-const VERSION = "5"; // the same as in version.txt and in the links of index.html
+const VERSION = "6"; // the same as in version.txt and in the links of index.html
 const onHome = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const $ = (id) => document.getElementById(id);
 
@@ -48,11 +48,13 @@ class Call {
     // Inside the tap, or iOS keeps the sound off.
     if (navigator.audioSession) navigator.audioSession.type = "play-and-record";
     this.audio = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
-    this.audio.resume();
+    this.audio.resume().catch(() => {});
   }
 
   async start() {
     this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    if (this.over) return this.release();
+    await this.sound();
     if (this.over) return this.release();
     this.stream.getAudioTracks()[0].onended = () => this.end("المايك وقف. كلمني تاني.");
     await this.audio.audioWorklet.addModule("worklet.js");
@@ -64,6 +66,24 @@ class Call {
     this.stayAwake();
     this.ticker = setInterval(() => this.tick(), 100);
     await this.connect();
+  }
+
+  // Opened by the side button or Siri there was no tap. Safari allows sound once the microphone is on; if not, one tap does it.
+  async sound() {
+    const audio = this.audio;
+    const wake = () => audio.resume().catch(() => {});
+    wake();
+    if (audio.state === "running") return;
+    const hint = setTimeout(() => say("دوس على الشاشة عشان تسمعها"), 800);
+    document.addEventListener("pointerdown", wake);
+    await new Promise((done) => {
+      audio.onstatechange = () => { if (audio.state === "running" || audio.state === "closed") done(); };
+      audio.onstatechange();
+    });
+    audio.onstatechange = null;
+    document.removeEventListener("pointerdown", wake);
+    clearTimeout(hint);
+    if (!this.over) say("بتصل بيها...");
   }
 
   async stayAwake() {
@@ -352,14 +372,14 @@ async function copy(button, value) {
   setTimeout(() => { button.textContent = label; }, 1800);
 }
 for (const b of document.querySelectorAll(".alarms")) b.onclick = () => $("sheet").showModal();
-$("send-links").onclick = async (e) => {
-  const b = e.currentTarget, label = b.textContent;
+for (const b of document.querySelectorAll("[data-send]")) b.onclick = async () => {
+  const label = b.textContent;
   b.disabled = true;
   b.textContent = "ثانية...";
   try {
-    await cloud({ op: "send_links", alarm: keys.alarm }, 20_000);
-    b.textContent = "وصلوك على تليجرام";
-  } catch { b.textContent = "ما اتبعتوش. جرّب تاني."; }
+    await cloud({ op: "send_links", alarm: keys.alarm, what: b.dataset.send, place: $("place").value }, 20_000);
+    b.textContent = "وصلك على تليجرام";
+  } catch { b.textContent = "ما اتبعتش. جرّب تاني."; }
   setTimeout(() => { b.disabled = false; b.textContent = label; }, 4000);
 };
 $("close").onclick = () => $("sheet").close();
@@ -381,7 +401,11 @@ const waitingForCode = !keys && Date.now() - sent < CODE_LIVES;
 if (waitingForCode) { codeSent(sent); say("اكتب الكود اللي وصلك على تليجرام"); }
 // A page in Safari and the same page on the Home Screen keep separate keys, so connect in the one that stays.
 const phone = /iPhone|iPad/.test(navigator.userAgent);
-if (phone && !keys && !onHome && !waitingForCode) { show("install"); say(""); }
+// The side button and Siri open "?call" in Safari: straight into the call. The mark is taken off, so a reload does not call again.
+const direct = new URLSearchParams(location.search).has("call");
+if (direct) history.replaceState(null, "", "./");
+if (direct && keys) talk();
+if (phone && !keys && !onHome && !waitingForCode && !direct) { show("install"); say(""); }
 offerCalls();
 // Quietly again at each opening: iOS sometimes changes the address it sends notifications to.
 if (keys && onHome && pushing() && window.Notification?.permission === "granted") {

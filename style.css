@@ -50,3 +50,8 @@ dialog[open] { display: grid; gap: 14px; }
 dialog::backdrop { background: #0c0408b0; }
 @media (max-height: 600px) { #caption { min-height: 1.6em; max-height: 3.2em; } h1 { font-size: 30px; } }
 @media (prefers-reduced-motion: reduce) { #light, #light i { animation: none !important; transition: none; } }
+.row { display: flex; gap: 10px; }
+.row button { flex: 1; }
+select { font: inherit; color: var(--ink); background: var(--deep); border: 2px solid var(--wine); border-radius: 16px; padding: 0 12px; }
+details[open] { display: grid; gap: 10px; }
+summary { color: var(--dim); min-height: 44px; display: grid; place-items: center; cursor: pointer; }
