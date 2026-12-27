@@ -21,7 +21,7 @@ async function cloud(body, ms = 110_000) {
 }
 
 function say(status) { $("status").textContent = status; }
-function show(name) { for (const id of ["install", "connect", "home", "talk"]) $(id).hidden = id !== name; }
+function show(name) { for (const id of ["install", "connect", "home", "incoming", "talk"]) $(id).hidden = id !== name; }
 function rest(message) {
   document.body.dataset.state = "idle";
   delete document.body.dataset.mood;
@@ -36,7 +36,8 @@ const fromB64 = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 const levelOf = (pcm) => { let sum = 0; for (const x of pcm) sum += x * x; return Math.sqrt(sum / (pcm.length || 1)) / 32768; };
 
 class Call {
-  constructor() {
+  constructor(ring) {
+    this.ring = ring; // she called, and this is the answer
     this.sources = new Set();
     this.playAt = 0;
     this.heard = this.said = "";
@@ -71,7 +72,9 @@ class Call {
   async connect() {
     this.ready = false;
     this.moving = false;
-    const { token, setup } = await cloud({ op: "start", handle: this.handle }, 25_000);
+    const { token, setup, hello } = await cloud({ op: "start", handle: this.handle, ring: this.ring }, 25_000);
+    this.ring = undefined;
+    this.hello ??= hello;
     if (this.over) return;
     const ws = this.ws = new WebSocket(`${LIVE}?access_token=${encodeURIComponent(token)}`);
     ws.binaryType = "arraybuffer";
@@ -114,7 +117,7 @@ class Call {
       this.ready = true;
       clearTimeout(this.slow);
       say("");
-      if (!this.greeted) { this.greeted = true; this.send({ realtimeInput: { text: HELLO } }); }
+      if (!this.greeted) { this.greeted = true; this.send({ realtimeInput: { text: this.hello ?? HELLO } }); }
       return;
     }
     if (m.sessionResumptionUpdate?.resumable) this.handle = m.sessionResumptionUpdate.newHandle;
@@ -230,9 +233,9 @@ const WHY = {
   not_connected: "التليفون ده مش متوصل. ابعت كود جديد.",
 };
 
-$("call").onclick = async () => {
+async function talk(ring) {
   if (call) return;
-  const mine = call = new Call();
+  const mine = call = new Call(ring);
   show("talk");
   $("mute").setAttribute("aria-pressed", false);
   document.body.dataset.state = "wait";
@@ -241,7 +244,8 @@ $("call").onclick = async () => {
     mine.report(`start ${e.name}: ${e.message}`);
     mine.end(WHY[e.name] ?? WHY[e.code] ?? "مش عارفة أوصل دلوقتي. جرّب كمان شوية.");
   }
-};
+}
+$("call").onclick = () => talk();
 $("end").onclick = () => call?.end();
 $("mute").onclick = () => {
   if (!call) return;
@@ -286,8 +290,48 @@ $("form").onsubmit = async (e) => {
     navigator.storage?.persist?.().catch(() => {});
     $("code").value = "";
     rest("اتوصلنا. دوس الأخضر وكلمني.");
+    offerCalls();
   } catch (err) { say(err.code === "wrong" ? "الكود غلط أو وقته عدى" : "النت بيقطع. جرّب تاني."); }
   connecting = false;
+};
+
+// ---------- she calls ----------
+
+let calling = null;
+async function lookForRing() {
+  if (!keys || call) return;
+  const { ring, missed } = await cloud({ op: "ringing" }, 10_000).catch(() => ({}));
+  if (!ring || call || calling === ring) return;
+  calling = ring;
+  show("incoming");
+  document.body.dataset.state = "ring";
+  say(missed ? "رنيت عليك ومردتش. نتكلم دلوقتي؟" : "بتتصل بيك");
+}
+$("answer").onclick = () => talk(calling);
+$("decline").onclick = () => { cloud({ op: "decline", ring: calling }).catch(() => {}); rest(); };
+
+const pushing = () => window.pushManager ?? null; // Safari 18.4 and later: no service worker needed
+async function subscribe() {
+  const { key } = await cloud({ op: "push_key" }, 15_000);
+  const applicationServerKey = fromB64(key.replace(/-/g, "+").replace(/_/g, "/"));
+  const s = await pushing().getSubscription() ?? await pushing().subscribe({ userVisibleOnly: true, applicationServerKey });
+  await cloud({ op: "subscribe", subscription: s.toJSON() }, 15_000);
+}
+function offerCalls() {
+  $("push").hidden = !(keys && navigator.standalone && pushing() && "Notification" in window && Notification.permission !== "granted");
+}
+$("push").onclick = async () => {
+  if (await Notification.requestPermission() !== "granted") return say("افتح Settings، وبعدها Notifications، واسمح لإيلينا.");
+  say("ثانية...");
+  try {
+    await subscribe();
+    await cloud({ op: "try_ring" }, 15_000);
+    offerCalls();
+    say("هرن عليك دلوقتي تجربة. اقفل الشاشة واستنى.");
+  } catch (e) {
+    say("ما ظبطتش. جرّب تاني.");
+    cloud({ op: "trouble", what: `notifications ${e.name}: ${e.message}` }).catch(() => {});
+  }
 };
 
 const link = (extra) => `${CLOUD}?alarm=${keys.alarm}${extra}`;
@@ -303,7 +347,7 @@ $("copy-done").onclick = (e) => copy(e.currentTarget, link("&done=1"));
 $("alarm").onclick = () => setTimeout(() => alarmWaiting(false), 1500);
 $("skip").onclick = () => rest();
 
-document.addEventListener("visibilitychange", () => { if (!document.hidden) call?.back(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) call ? call.back() : lookForRing(); });
 window.addEventListener("online", () => call?.back());
 
 let waiting = 0;
@@ -317,3 +361,9 @@ if (waitingForCode) { codeSent(sent); say("اكتب الكود اللي وصلك
 // A page in Safari and the same page on the Home Screen keep separate keys, so connect in the one that stays.
 const phone = /iPhone|iPad/.test(navigator.userAgent);
 if (phone && !keys && !navigator.standalone && !waitingForCode) { show("install"); say(""); }
+offerCalls();
+// Quietly again at each opening: iOS sometimes changes the address it sends notifications to.
+if (keys && navigator.standalone && pushing() && window.Notification?.permission === "granted") {
+  subscribe().catch((e) => { $("push").hidden = false; cloud({ op: "trouble", what: `subscribe ${e.name}: ${e.message}` }).catch(() => {}); });
+}
+lookForRing();
