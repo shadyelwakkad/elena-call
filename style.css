@@ -1,8 +1,10 @@
 :root { color-scheme: dark; --ground: #24101a; --deep: #180a12; --ink: #f8ebe4; --dim: #c8a9a6; --wine: #7d2741; --lamp: #f2b98a; --level: 0; --glow: #f2b98a; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+/* On the Home Screen the page is laid out shorter than the screen, so the ground is painted past its end. */
+html { min-height: 100lvh; background: var(--deep) linear-gradient(var(--ground), var(--deep)) no-repeat; }
 html, body { height: 100%; margin: 0; }
-body { background: linear-gradient(var(--ground), var(--deep)); background-attachment: fixed; color: var(--ink); font: 17px/1.6 -apple-system, "SF Arabic", "Segoe UI", Tahoma, sans-serif; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; overflow: hidden; }
+body { color: var(--ink); font: 17px/1.6 -apple-system, "SF Arabic", "Segoe UI", Tahoma, sans-serif; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; overflow: hidden; }
 main { height: 100%; max-width: 480px; margin: auto; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; justify-items: center; gap: 12px; text-align: center;
   padding: max(40px, calc(env(safe-area-inset-top) + 24px)) 24px max(32px, calc(env(safe-area-inset-bottom) + 20px)); }
 h1 { font-size: 40px; line-height: 1.2; font-weight: 600; margin: 0; }

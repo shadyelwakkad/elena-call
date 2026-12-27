@@ -2,6 +2,8 @@
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
+const VERSION = "5"; // the same as in version.txt and in the links of index.html
+const onHome = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const $ = (id) => document.getElementById(id);
 
 const store = {
@@ -286,7 +288,7 @@ $("form").onsubmit = async (e) => {
     keys = await cloud({ op: "use_code", code }, 20_000);
     store.set(keys);
     codeSent(0);
-    if (!store.get()) cloud({ op: "trouble", what: `the key was not kept; standalone ${navigator.standalone}` }).catch(() => {});
+    if (!store.get()) cloud({ op: "trouble", what: `the key was not kept; standalone ${onHome}` }).catch(() => {});
     navigator.storage?.persist?.().catch(() => {});
     $("code").value = "";
     rest("اتوصلنا. دوس الأخضر وكلمني.");
@@ -298,9 +300,18 @@ $("form").onsubmit = async (e) => {
 // ---------- she calls ----------
 
 let calling = null;
+
+// iOS keeps an open page for days. Each time it comes to the front it asks whether there is a newer one.
+async function renew() {
+  try {
+    const latest = (await (await fetch(`version.txt?${Date.now()}`, { cache: "no-store" })).text()).trim();
+    if (!/^\d+$/.test(latest) || Number(latest) <= Number(VERSION) || call || connecting || document.querySelector("dialog[open]")) return;
+    if (new URLSearchParams(location.search).get("v") !== latest) location.replace(`./?v=${latest}`); // once, so a slow cache cannot make a loop
+  } catch { /* no network: the next time */ }
+}
 async function lookForRing() {
   if (!keys || call) return;
-  const { ring, missed } = await cloud({ op: "ringing" }, 10_000).catch(() => ({}));
+  const { ring, missed } = await cloud({ op: "ringing", page: `v${VERSION}, home ${onHome}, push ${Boolean(pushing())}, ${window.Notification?.permission}` }, 10_000).catch(() => ({}));
   if (!ring || call || calling === ring) return;
   calling = ring;
   show("incoming");
@@ -318,7 +329,7 @@ async function subscribe() {
   await cloud({ op: "subscribe", subscription: s.toJSON() }, 15_000);
 }
 function offerCalls() {
-  $("push").hidden = !(keys && navigator.standalone && pushing() && "Notification" in window && Notification.permission !== "granted");
+  $("push").hidden = !(keys && onHome && pushing() && "Notification" in window && Notification.permission !== "granted");
 }
 $("push").onclick = async () => {
   if (await Notification.requestPermission() !== "granted") return say("افتح Settings، وبعدها Notifications، واسمح لإيلينا.");
@@ -357,7 +368,7 @@ $("copy-done").onclick = (e) => copy(e.currentTarget, link("&done=1"));
 $("alarm").onclick = () => setTimeout(() => alarmWaiting(false), 1500);
 $("skip").onclick = () => rest();
 
-document.addEventListener("visibilitychange", () => { if (!document.hidden) call ? call.back() : lookForRing(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) call ? call.back() : (lookForRing(), renew()); });
 window.addEventListener("online", () => call?.back());
 
 let waiting = 0;
@@ -370,10 +381,11 @@ const waitingForCode = !keys && Date.now() - sent < CODE_LIVES;
 if (waitingForCode) { codeSent(sent); say("اكتب الكود اللي وصلك على تليجرام"); }
 // A page in Safari and the same page on the Home Screen keep separate keys, so connect in the one that stays.
 const phone = /iPhone|iPad/.test(navigator.userAgent);
-if (phone && !keys && !navigator.standalone && !waitingForCode) { show("install"); say(""); }
+if (phone && !keys && !onHome && !waitingForCode) { show("install"); say(""); }
 offerCalls();
 // Quietly again at each opening: iOS sometimes changes the address it sends notifications to.
-if (keys && navigator.standalone && pushing() && window.Notification?.permission === "granted") {
+if (keys && onHome && pushing() && window.Notification?.permission === "granted") {
   subscribe().catch((e) => { $("push").hidden = false; cloud({ op: "trouble", what: `subscribe ${e.name}: ${e.message}` }).catch(() => {}); });
 }
 lookForRing();
+renew();
