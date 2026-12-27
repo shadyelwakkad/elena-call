@@ -15,7 +15,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-180.png">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
 <main>
@@ -47,7 +47,8 @@
     <button id="call" class="round go" aria-label="كلّم إيلينا"><svg viewBox="0 0 24 24"><path d="M6.6 3.2 9 3l1.6 4.6-1.9 1.7a13 13 0 0 0 6 6l1.7-1.9L21 15l-.2 2.4a3.4 3.4 0 0 1-3.7 3.1C9.7 19.8 4.2 14.3 3.5 6.900a3.4 3.4 0 0 1 3.1-3.700z"/></svg></button>
     <a id="alarm" href="shortcuts://run-shortcut?name=Elena%20Alarm" hidden>حط المنبه على الآيفون</a>
     <button id="push" class="quiet" hidden>خليها تتصل بيا</button>
-    <button id="setup" class="alarms">اختصارات الآيفون</button>
+    <button id="manage">ذاكرتي وتذكيراتك</button>
+    <button id="setup" class="alarms quiet">اختصارات الآيفون</button>
   </section>
 
   <section id="incoming" hidden>
@@ -68,7 +69,7 @@
   <button data-send="button">الزرار الجانبي يكلمني</button>
   <div class="row">
     <button data-send="place">فكريني لما أوصل</button>
-    <select id="place" aria-label="المكان"><option value="home">البيت</option><option value="uni">الجامعة</option><option value="work">الشغل</option><option value="gym">الجيم</option></select>
+    <select id="place" aria-label="المكان"><option value="arrive:home">البيت</option><option value="arrive:uni">الجامعة</option><option value="arrive:work">الشغل</option><option value="arrive:gym">الجيم</option><optgroup label="لما أخرج من"><option value="leave:home">أخرج من البيت</option><option value="leave:uni">أخرج من الجامعة</option><option value="leave:work">أخرج من الشغل</option><option value="leave:gym">أخرج من الجيم</option></optgroup></select>
   </div>
   <details>
     <summary>المنبه ▾</summary>
@@ -79,6 +80,21 @@
   </details>
   <button id="close" class="quiet">قفل</button>
 </dialog>
-<script type="module" src="app.js?v=8"></script>
+
+<dialog id="control" aria-labelledby="control-title">
+  <header>
+    <h2 id="control-title">صفحة التحكم</h2>
+    <button id="control-close" class="quiet">قفل</button>
+  </header>
+  <p id="control-status" role="status"></p>
+  <h3>الجهازين</h3>
+  <ul id="devices"></ul>
+  <h3>التذكيرات</h3>
+  <ul id="reminders"></ul>
+  <h3>اللي فاكراه عنك</h3>
+  <input id="find" type="search" placeholder="دوّر" aria-label="دوّر في اللي فاكراه">
+  <ul id="facts"></ul>
+</dialog>
+<script type="module" src="app.js?v=9"></script>
 </body>
 </html>

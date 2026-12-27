@@ -2,7 +2,7 @@
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
-const VERSION = "8"; // the same as in version.txt and in the links of index.html
+const VERSION = "9"; // the same as in version.txt and in the links of index.html
 const onHome = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const $ = (id) => document.getElementById(id);
 
@@ -334,6 +334,7 @@ async function lookForRing() {
   const { ring, missed } = await cloud({ op: "ringing", page: `v${VERSION}, home ${onHome}, push ${Boolean(pushing())}, ${window.Notification?.permission}` }, 10_000).catch(() => ({}));
   if (!ring || call || calling === ring) return;
   calling = ring;
+  for (const d of document.querySelectorAll("dialog[open]")) d.close();
   show("incoming");
   document.body.dataset.state = "ring";
   say(missed ? "رنيت عليك ومردتش. نتكلم دلوقتي؟" : "بتتصل بيك");
@@ -387,6 +388,108 @@ $("copy-get").onclick = (e) => copy(e.currentTarget, link(""));
 $("copy-done").onclick = (e) => copy(e.currentTarget, link("&done=1"));
 $("alarm").onclick = () => setTimeout(() => alarmWaiting(false), 1500);
 $("skip").onclick = () => rest();
+
+// ---------- the control page ----------
+
+const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
+const DEVICE = { laptop: "اللابتوب", pc: "البيسي" };
+const PLACE = { home: "البيت", uni: "الجامعة", work: "الشغل", gym: "الجيم" };
+const KIND = { wake: "صحيان", call: "مكالمة", remind: "" };
+const REPEAT = { none: "مرة واحدة", daily: "كل يوم", weekly: "كل أسبوع" };
+const PROBLEM = { past: "الوقت ده عدى.", gone: "دي مش موجودة خلاص. اقفل الصفحة وافتحها.", not_connected: WHY.not_connected };
+// The time is already on the owner's clock, so it is shown as it is, whatever the phone's zone.
+const when = (at) => new Intl.DateTimeFormat("ar-EG", { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit", timeZone: "UTC" }).format(new Date(`${at}Z`));
+
+function item(text, detail, edit) {
+  const row = el("li");
+  const open = el("button", { type: "button", className: "line" }, el("span", { textContent: text, dir: "auto" }), ...(detail ? [el("small", { textContent: detail })] : []));
+  open.onclick = () => { open.hidden = true; row.append(edit(row, open)); };
+  row.append(open);
+  return row;
+}
+
+// One editor for both lists. save and remove return a promise.
+function editor({ row, open, text, extra = [], save, remove, removed }) {
+  const box = el("textarea", { value: text, dir: "auto", rows: Math.min(6, 2 + Math.floor(text.length / 40)), maxLength: 500 });
+  box.setAttribute("aria-label", "الكلام");
+  const note = el("p", { className: "note" });
+  note.setAttribute("role", "status");
+  const close = () => { form.remove(); open.hidden = false; open.focus(); };
+  const run = async (button, work, after) => {
+    for (const b of buttons) b.disabled = true;
+    note.textContent = "ثانية...";
+    try { await work(); after(); } catch (e) { note.textContent = PROBLEM[e.code] ?? "ما اتحفظش. جرّب تاني."; }
+    for (const b of buttons) b.disabled = false;
+  };
+  const keep = el("button", { type: "submit", textContent: "حفظ" });
+  const cancel = el("button", { type: "button", className: "quiet", textContent: "رجوع", onclick: close });
+  const drop = el("button", { type: "button", className: "quiet danger", textContent: "امسح" });
+  let sure = false;
+  drop.onclick = () => {
+    if (!sure && !removed) { sure = true; drop.textContent = "متأكد؟ امسح"; return; }
+    run(drop, remove, () => removed ? removed(row) : row.remove());
+  };
+  const buttons = [keep, cancel, drop];
+  const form = el("form", { className: "edit" }, box, ...extra, el("div", { className: "row" }, ...buttons), note);
+  form.onsubmit = (e) => { e.preventDefault(); run(keep, () => save(box.value.trim()), loadControl); };
+  return form;
+}
+
+function factItem(f) {
+  return item(f.fact, "", (row, open) => editor({
+    row, open, text: f.fact,
+    save: (fact) => cloud({ op: "set_fact", id: f.id, fact }, 20_000),
+    remove: () => cloud({ op: "set_fact", id: f.id, removed: true }, 20_000),
+    removed: () => {
+      const back = el("button", { type: "button", className: "line", textContent: "نسيتها. دوس هنا لو عايز ترجّعها." });
+      back.onclick = async () => {
+        back.disabled = true;
+        try { await cloud({ op: "set_fact", id: f.id, removed: false }, 20_000); row.replaceWith(factItem(f)); } catch { back.disabled = false; }
+      };
+      row.replaceChildren(back);
+    },
+  }));
+}
+
+function reminderItem(r) {
+  const [way, place] = (r.place ?? "").split(":");
+  const time = r.place ? `${way === "leave" ? "لما تخرج من" : "لما توصل"} ${PLACE[place]}` : when(r.at) + (r.repeat === "none" ? "" : `، ${REPEAT[r.repeat]}`);
+  const title = [KIND[r.kind], r.text].filter(Boolean).join(": ");
+  return item(title, time, (row, open) => {
+    const at = el("input", { type: "datetime-local", value: r.at ?? "", required: true });
+    at.setAttribute("aria-label", "الوقت");
+    const repeat = el("select", {}, ...Object.entries(REPEAT).map(([value, textContent]) => el("option", { value, textContent })));
+    repeat.value = r.repeat;
+    repeat.setAttribute("aria-label", "التكرار");
+    return editor({
+      row, open, text: r.text, extra: r.place ? [] : [at, repeat],
+      save: (text) => cloud({ op: "set_reminder", id: r.id, change: { text, ...(r.place ? {} : { at: at.value, repeat: repeat.value }) } }, 45_000),
+      remove: () => cloud({ op: "set_reminder", id: r.id }, 45_000),
+    });
+  });
+}
+
+let facts = [];
+function showFacts() {
+  const words = $("find").value.trim().toLowerCase();
+  const found = facts.filter((f) => f.fact.toLowerCase().includes(words));
+  $("facts").replaceChildren(...(found.length ? found.map(factItem) : [el("li", { className: "none", textContent: words ? "مفيش حاجة بالكلمة دي." : "لسه مش فاكرة حاجة." })]));
+}
+$("find").oninput = showFacts;
+
+async function loadControl() {
+  $("control-status").textContent = "ثانية...";
+  try {
+    const c = await cloud({ op: "control" }, 20_000);
+    facts = c.facts;
+    $("devices").replaceChildren(...c.devices.map((d) => el("li", { className: d.online ? "on" : "" }, el("span", { textContent: DEVICE[d.name] }), el("small", { textContent: d.online ? "شغال" : d.seen ? `مقفول من ${when(d.seen)}` : "مقفول" }))));
+    $("reminders").replaceChildren(...(c.reminders.length ? c.reminders.map(reminderItem) : [el("li", { className: "none", textContent: "مفيش تذكيرات." })]));
+    showFacts();
+    $("control-status").textContent = "دوس على أي حاجة تعدلها أو تمسحها.";
+  } catch (e) { $("control-status").textContent = PROBLEM[e.code] ?? "مش عارفة أجيبها دلوقتي. اقفل وافتح تاني."; }
+}
+$("manage").onclick = () => { $("control").showModal(); loadControl(); };
+$("control-close").onclick = () => { $("control").close(); if (!keys) rest(); };
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden) call ? call.back() : (lookForRing(), renew()); });
 window.addEventListener("online", () => call?.back());
