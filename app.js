@@ -2,7 +2,7 @@
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
-const VERSION = "7"; // the same as in version.txt and in the links of index.html
+const VERSION = "8"; // the same as in version.txt and in the links of index.html
 const onHome = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const $ = (id) => document.getElementById(id);
 
@@ -331,10 +331,8 @@ async function renew() {
 }
 async function lookForRing() {
   if (!keys || call) return;
-  const { ring, missed, press } = await cloud({ op: "ringing", page: `v${VERSION}, home ${onHome}, push ${Boolean(pushing())}, ${window.Notification?.permission}` }, 10_000).catch(() => ({}));
-  if (call || connecting) return;
-  if (press) { $("sheet").close(); return talk(ring); }
-  if (!ring || calling === ring) return;
+  const { ring, missed } = await cloud({ op: "ringing", page: `v${VERSION}, home ${onHome}, push ${Boolean(pushing())}, ${window.Notification?.permission}` }, 10_000).catch(() => ({}));
+  if (!ring || call || calling === ring) return;
   calling = ring;
   show("incoming");
   document.body.dataset.state = "ring";
@@ -390,7 +388,7 @@ $("copy-done").onclick = (e) => copy(e.currentTarget, link("&done=1"));
 $("alarm").onclick = () => setTimeout(() => alarmWaiting(false), 1500);
 $("skip").onclick = () => rest();
 
-document.addEventListener("visibilitychange", () => { if (!document.hidden) call ? call.back() : lookForRing().then(renew); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) call ? call.back() : (lookForRing(), renew()); });
 window.addEventListener("online", () => call?.back());
 
 let waiting = 0;
@@ -413,4 +411,5 @@ offerCalls();
 if (keys && onHome && pushing() && window.Notification?.permission === "granted") {
   subscribe().catch((e) => { $("push").hidden = false; cloud({ op: "trouble", what: `subscribe ${e.name}: ${e.message}` }).catch(() => {}); });
 }
-lookForRing().then(renew);
+lookForRing();
+renew();
