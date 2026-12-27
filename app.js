@@ -10,12 +10,13 @@ const store = {
 };
 let keys = store.get();
 let call = null;
+let connecting = false;
 
 async function cloud(body, ms = 110_000) {
   const r = await fetch(CLOUD, { method: "POST", headers: { "Content-Type": "application/json", ...(keys ? { Authorization: `Bearer ${keys.call}` } : {}) }, body: JSON.stringify(body), signal: AbortSignal.timeout(ms) });
   const data = await r.json().catch(() => ({}));
   if (r.ok) return data;
-  if (r.status === 401) { keys = null; store.set(null); }
+  if (data.error === "not_connected") { keys = null; store.set(null); }
   throw Object.assign(new Error(data.error || "failed"), { code: data.error || "failed" });
 }
 
@@ -250,29 +251,43 @@ $("mute").onclick = () => {
   say(call.muted ? "المايك مقفول" : "");
 };
 
+// Going to Telegram for the code can make iOS restart the page. The box for the code must still be there on the way back.
+const CODE_LIVES = 10 * 60_000;
+function codeSent(at) {
+  try { at ? localStorage.setItem("elena-code", at) : localStorage.removeItem("elena-code"); } catch { /* no storage */ }
+  $("form").hidden = !at;
+  $("ask").textContent = at ? "ابعتي كود جديد" : "ابعتي الكود على تليجرام";
+  $("ask").classList.toggle("quiet", Boolean(at));
+}
+
 $("ask").onclick = async () => {
   $("ask").disabled = true;
   try {
     await cloud({ op: "ask_code" }, 20_000);
     say("الكود وصلك على تليجرام");
-    $("form").hidden = false;
+    codeSent(Date.now());
     $("code").focus();
   } catch (e) {
     say(e.code === "wait" ? "لسه باعتة كود. استنى دقيقة." : e.code === "too_many" ? "كفاية أكواد النهارده. جرّب بكرة." : "الكود ما اتبعتش. جرّب تاني.");
-    if (e.code === "wait") $("form").hidden = false;
+    if (e.code === "wait") codeSent(Date.now());
   }
   setTimeout(() => { $("ask").disabled = false; }, 5000);
 };
 $("form").onsubmit = async (e) => {
   e.preventDefault();
   const code = $("code").value.replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d)).trim();
+  if (connecting || keys) return; // the keyboard can send the form twice, and a code works once
+  connecting = true;
   try {
     keys = await cloud({ op: "use_code", code }, 20_000);
     store.set(keys);
+    codeSent(0);
+    if (!store.get()) cloud({ op: "trouble", what: `the key was not kept; standalone ${navigator.standalone}` }).catch(() => {});
     navigator.storage?.persist?.().catch(() => {});
     $("code").value = "";
     rest("اتوصلنا. دوس الأخضر وكلمني.");
   } catch (err) { say(err.code === "wrong" ? "الكود غلط أو وقته عدى" : "النت بيقطع. جرّب تاني."); }
+  connecting = false;
 };
 
 const link = (extra) => `${CLOUD}?alarm=${keys.alarm}${extra}`;
@@ -295,6 +310,10 @@ let waiting = 0;
 try { waiting = Number(localStorage.getItem("elena-alarm")) || 0; } catch { /* no storage */ }
 $("alarm").hidden = Date.now() - waiting > 12 * 3600_000;
 rest();
+let sent = 0;
+try { sent = Number(localStorage.getItem("elena-code")) || 0; } catch { /* no storage */ }
+const waitingForCode = !keys && Date.now() - sent < CODE_LIVES;
+if (waitingForCode) { codeSent(sent); say("اكتب الكود اللي وصلك على تليجرام"); }
 // A page in Safari and the same page on the Home Screen keep separate keys, so connect in the one that stays.
 const phone = /iPhone|iPad/.test(navigator.userAgent);
-if (phone && !keys && !navigator.standalone) { show("install"); say(""); }
+if (phone && !keys && !navigator.standalone && !waitingForCode) { show("install"); say(""); }
