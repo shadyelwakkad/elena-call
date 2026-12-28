@@ -2,7 +2,7 @@
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
-const VERSION = "12"; // the same as in version.txt and in the links of index.html
+const VERSION = "13"; // the same as in version.txt and in the links of index.html
 const NEARER = { 2: [1.045, 1], 3: [1.065, 1.7] }; // how much faster, how much of the colour below: the same numbers as in telegram-webhook
 const SHAPE_AT = [110, 190, 270, 460, 650, 950, 1140, 1640, 2350, 2820, 3380, 4040, 4840, 5800, 7000, 9000, 12000];
 const SHAPE_BY = [1.1, 0.3, -1.0, 0.6, 0.0, 1.6, 2.3, 2.6, 3.3, 2.7, 1.6, 0.1, -1.6, -3.0, -3.0, -1.5, 0.0];
@@ -447,7 +447,15 @@ const el = (tag, props = {}, ...children) => { const e = Object.assign(document.
 const DEVICE = { laptop: "اللابتوب", pc: "البيسي" };
 const PLACE = { home: "البيت", uni: "الجامعة", work: "الشغل", gym: "الجيم" };
 const KIND = { wake: "صحيان", call: "مكالمة", letter: "رسالة مقفولة لنفسك في المستقبل", remind: "" };
-const REPEAT = { none: "مرة واحدة", daily: "كل يوم", weekly: "كل أسبوع" };
+const REPEAT = { none: "مرة واحدة", daily: "كل يوم", weekly: "كل أسبوع", monthly: "كل شهر", yearly: "كل سنة", "every 2 days": "كل يومين" };
+const DAY = { sat: "السبت", sun: "الأحد", mon: "الاتنين", tue: "التلات", wed: "الأربع", thu: "الخميس", fri: "الجمعة" };
+// "every 3 days" and "sun,tue" are set by talking with her.
+const often = (r) => {
+  if (REPEAT[r]) return REPEAT[r];
+  if (r.startsWith("every")) { const n = parseInt(r.slice(6)); return `كل ${n.toLocaleString("ar-EG")} ${n < 11 ? "أيام" : "يوم"}`; }
+  const days = r.split(","), not = Object.keys(DAY).filter((d) => !days.includes(d));
+  return not.length === 1 ? `كل يوم ما عدا ${DAY[not[0]]}` : days.map((d) => DAY[d] ?? d).join(" و");
+};
 const PROBLEM = { past: "الوقت ده عدى.", gone: "دي مش موجودة خلاص. اقفل الصفحة وافتحها.", not_connected: WHY.not_connected };
 // The time is already on the owner's clock, so it is shown as it is, whatever the phone's zone.
 const when = (at) => new Intl.DateTimeFormat("ar-EG", { weekday: "long", day: "numeric", month: "long", ...(at.startsWith(String(new Date().getFullYear())) ? {} : { year: "numeric" }), hour: "numeric", minute: "2-digit", timeZone: "UTC" }).format(new Date(`${at}Z`));
@@ -505,12 +513,12 @@ function factItem(f) {
 
 function reminderItem(r) {
   const [way, place] = (r.place ?? "").split(":");
-  const time = r.place ? `${way === "leave" ? "لما تخرج من" : "لما توصل"} ${PLACE[place]}` : when(r.at) + (r.repeat === "none" ? "" : `، ${REPEAT[r.repeat]}`);
+  const time = r.place ? `${way === "leave" ? "لما تخرج من" : "لما توصل"} ${PLACE[place]}` : when(r.at) + (r.repeat === "none" ? "" : `، ${often(r.repeat)}`);
   const title = [KIND[r.kind], r.text].filter(Boolean).join(": ");
   return item(title, time, (row, open) => {
     const at = el("input", { type: "datetime-local", value: r.at ?? "", required: true });
     at.setAttribute("aria-label", "الوقت");
-    const repeat = el("select", {}, ...Object.entries(REPEAT).map(([value, textContent]) => el("option", { value, textContent })));
+    const repeat = el("select", {}, ...[...new Set([...Object.keys(REPEAT), r.repeat])].map((value) => el("option", { value, textContent: often(value) })));
     repeat.value = r.repeat;
     repeat.setAttribute("aria-label", "التكرار");
     return editor({
