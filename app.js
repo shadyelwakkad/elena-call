@@ -2,7 +2,10 @@
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
-const VERSION = "10"; // the same as in version.txt and in the links of index.html
+const VERSION = "11"; // the same as in version.txt and in the links of index.html
+const NEARER = { 2: [1.045, 1], 3: [1.065, 1.7] }; // how much faster, how much of the colour below: the same numbers as in telegram-webhook
+const SHAPE_AT = [110, 190, 270, 460, 650, 950, 1140, 1640, 2350, 2820, 3380, 4040, 4840, 5800, 7000, 9000, 12000];
+const SHAPE_BY = [1.1, 0.3, -1.0, 0.6, 0.0, 1.6, 2.3, 2.6, 3.3, 2.7, 1.6, 0.1, -1.6, -3.0, -3.0, -1.5, 0.0];
 const onHome = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const $ = (id) => document.getElementById(id);
 
@@ -94,7 +97,9 @@ class Call {
   async connect() {
     this.ready = false;
     this.moving = false;
-    const { token, setup, hello } = await cloud({ op: "start", handle: this.handle, ring: this.ring }, 25_000);
+    const { token, setup, hello, beside, near } = await cloud({ op: "start", handle: this.handle, ring: this.ring }, 25_000);
+    this.beside = beside;
+    this.shape(NEARER[near]);
     this.ring = undefined;
     this.hello ??= hello;
     if (this.over) return;
@@ -144,6 +149,7 @@ class Call {
     }
     if (m.sessionResumptionUpdate?.resumable) this.handle = m.sessionResumptionUpdate.newHandle;
     if (m.goAway) this.moving = true;
+    if (m.voiceActivity && JSON.stringify(m.voiceActivity).includes("START")) this.note();
     for (const c of m.toolCall?.functionCalls ?? []) this.tool(c);
     const s = m.serverContent;
     if (!s) return;
@@ -156,11 +162,51 @@ class Call {
     }
     for (const p of s.modelTurn?.parts ?? []) if (p.inlineData?.data) { this.herTurn = true; this.play(p.inlineData.data); }
     if (s.turnComplete || s.interrupted) {
-      this.herTurn = false;
+      this.herTurn = this.noted = false;
       const [user, reply] = [this.heard.trim(), this.said.trim()];
       this.heard = this.said = "";
       if (user && reply) cloud({ op: "save_turn", user, reply }).catch(() => {});
     }
+  }
+
+  // In a long call she copies her own last answers, each a little politer, and ends as an assistant. A word to herself beside theirs keeps her who she is.
+  // Only when Gemini hears a voice begin: at any other moment it counts as words of theirs, and she answers it.
+  note() {
+    const b = this.beside;
+    if (!b || this.noted || this.herTurn || this.playing || this.busy || this.ending || this.duet || this.reserved) return;
+    this.noted = true;
+    const one = (list) => list[Math.floor(Math.random() * list.length)];
+    this.send({ realtimeInput: { text: b.base.replace("WAY", one(b.ways)).replace("LOW", one(b.low)) } });
+  }
+
+  // The voice they chose: played a little faster and with other colours, as on the computers.
+  shape(how) {
+    this.faster = how?.[0] ?? 1;
+    this.way?.disconnect();
+    this.way = null;
+    if (!how) return;
+    const HALF = 64, RATE = 24000, rate = this.audio.sampleRate;
+    const gain = (f) => {
+      if (f <= SHAPE_AT[0]) return SHAPE_BY[0];
+      const i = SHAPE_AT.findIndex((a) => a >= f);
+      if (i < 0) return 0;
+      const t = Math.log(f / SHAPE_AT[i - 1]) / Math.log(SHAPE_AT[i] / SHAPE_AT[i - 1]);
+      return SHAPE_BY[i - 1] + (SHAPE_BY[i] - SHAPE_BY[i - 1]) * t;
+    };
+    const loud = Array.from({ length: 513 }, (_, k) => 10 ** (gain(k * RATE / 1024) * how[1] / 20));
+    // The same filter as there, read off at this phone's own rate.
+    const wide = Math.ceil(HALF * rate / RATE), buffer = this.audio.createBuffer(1, 2 * wide + 1, rate), taps = buffer.getChannelData(0);
+    for (let n = -wide; n <= wide; n++) {
+      const k = n * RATE / rate;
+      if (Math.abs(k) >= HALF) continue;
+      let sum = loud[0] + loud[512] * Math.cos(Math.PI * k);
+      for (let j = 1; j < 512; j++) sum += 2 * loud[j] * Math.cos(2 * Math.PI * j * k / 1024);
+      taps[n + wide] = sum / 1024 * (0.5 + 0.5 * Math.cos(Math.PI * k / HALF)) * RATE / rate;
+    }
+    this.way = this.audio.createConvolver();
+    this.way.normalize = false;
+    this.way.buffer = buffer;
+    this.way.connect(this.audio.destination);
   }
 
   get playing() { return this.sources.size > 0; }
@@ -173,12 +219,14 @@ class Call {
     for (let i = 0; i < pcm.length; i++) samples[i] = pcm[i] / 32768;
     const node = this.audio.createBufferSource();
     node.buffer = buffer;
-    node.connect(this.audio.destination);
+    node.playbackRate.value = this.faster;
+    node.connect(this.way ?? this.audio.destination);
     const now = this.audio.currentTime;
     if (this.playAt < now + 0.02) this.playAt = now + 0.08; // a little ahead, so a slow moment is not heard
     node.start(this.playAt);
-    const piece = { node, from: this.playAt, level: levelOf(pcm) };
-    this.playAt += buffer.duration;
+    const long = buffer.duration / this.faster;
+    const piece = { node, from: this.playAt, long, level: levelOf(pcm) };
+    this.playAt += long;
     this.sources.add(piece);
     node.onended = () => this.sources.delete(piece);
   }
@@ -201,6 +249,8 @@ class Call {
       this.busy = (this.busy ?? 0) + 1;
       try {
         result = (await cloud({ op: "tool", name, args })).text;
+        if (name === "mode") this.reserved = args.name !== "off"; // a mode has a manner of its own
+        if (name === "company") this.reserved = args.here !== false; // and so has she with others in the room
         if (name === "wake_me" && args.action === "set" && result.startsWith("saved")) alarmWaiting(true);
       } catch (e) { result = "error: the cloud did not answer"; }
       this.busy--;
@@ -210,7 +260,7 @@ class Call {
 
   tick() {
     const now = this.audio.currentTime;
-    const speaking = [...this.sources].find((p) => p.from <= now && now < p.from + p.node.buffer.duration);
+    const speaking = [...this.sources].find((p) => p.from <= now && now < p.from + p.long);
     const level = speaking ? speaking.level * 4 : this.muted ? 0 : (this.micLevel ?? 0) * 3;
     $("light").style.setProperty("--level", Math.min(1, level).toFixed(2));
     document.body.dataset.state = !this.ready || this.busy ? "wait" : "talk";
