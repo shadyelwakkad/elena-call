@@ -2,7 +2,7 @@
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
-const VERSION = "15"; // the same as in version.txt and in the links of index.html
+const VERSION = "16"; // the same as in version.txt and in the links of index.html
 const NEARER = { 2: [1.045, 1], 3: [1.065, 1.7] }; // how much faster, how much of the colour below: the same numbers as in telegram-webhook
 const SHAPE_AT = [110, 190, 270, 460, 650, 950, 1140, 1640, 2350, 2820, 3380, 4040, 4840, 5800, 7000, 9000, 12000];
 const SHAPE_BY = [1.1, 0.3, -1.0, 0.6, 0.0, 1.6, 2.3, 2.6, 3.3, 2.7, 1.6, 0.1, -1.6, -3.0, -3.0, -1.5, 0.0];
@@ -41,7 +41,7 @@ const fromB64 = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 const levelOf = (pcm) => { let sum = 0; for (const x of pcm) sum += x * x; return Math.sqrt(sum / (pcm.length || 1)) / 32768; };
 
 // She may hang up only on words like these. "وقفيها الأسبوع ده", about a reminder, once ended the talk.
-const OVER = /شكر|ثانك|ميرسي|متشكر|باي|سلام|خلاص|كفاي|كفا(?!ء)|تصبح|نوم|[أاه]نام|بعدين|نكمل بكر|(?:[إاأ]?قفل|سكر|سيب)[يى]|هقفل|هسيب|همشي|ماشي(?:ة)? دلوقتي|روحي (?!قلبي)|[إا]نهي|وقفي(?!ها|ه(?=\s|$)|هم|\s+(?!كلام|بق[ىا]|خلاص|كده|شوي))|اسكتي|أشوفك|اشوفك|نتكلم تاني|في رعاي|thank|thx|bye|night|enough|that'?s all|that is all|later|done|stop|go to sleep|see you|talk to you|gotta go|have to go|close|end|hang up|gracias|adi[oó]s|hasta|chao|chau/i;
+const OVER = /شكر|ثانك|ميرسي|متشكر|باي|سلام|خلاص|كفاي(?![ةه]?\s+(?:ال)?(?:لعب|[أا]غان|مزيكا|غنا|هزار|نكش|تنمر|مذاكر|[أا]سئل|فوازير|شغل))|كفا(?!ء|ي)|تصبح|نوم|[أاه]نام|بعدين|نكمل بكر|(?:[إاأ]?قفل|سكر|سيب)[يى]|هقفل|هسيب|همشي|ماشي(?:ة)? دلوقتي|روحي (?!قلبي)|[إا]نهي|وقفي(?!ها|ه(?=\s|$)|هم|\s+(?!كلام|بق[ىا]|خلاص|كده|شوي))|اسكتي|أشوفك|اشوفك|نتكلم تاني|في رعاي|thank|thx|bye|night|enough|that'?s all|that is all|later|done|stop|go to sleep|see you|talk to you|gotta go|have to go|close|end|hang up|gracias|adi[oó]s|hasta|chao|chau/i;
 
 class Call {
   constructor(ring) {
