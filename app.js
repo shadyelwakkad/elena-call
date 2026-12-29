@@ -2,7 +2,7 @@
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
-const VERSION = "17"; // the same as in version.txt and in the links of index.html
+const VERSION = "18"; // the same as in version.txt and in the links of index.html
 const NEARER = { 2: [1.045, 1], 3: [1.065, 1.7] }; // how much faster, how much of the colour below: the same numbers as in telegram-webhook
 const SHAPE_AT = [110, 190, 270, 460, 650, 950, 1140, 1640, 2350, 2820, 3380, 4040, 4840, 5800, 7000, 9000, 12000];
 const SHAPE_BY = [1.1, 0.3, -1.0, 0.6, 0.0, 1.6, 2.3, 2.6, 3.3, 2.7, 1.6, 0.1, -1.6, -3.0, -3.0, -1.5, 0.0];
@@ -43,6 +43,61 @@ const levelOf = (pcm) => { let sum = 0; for (const x of pcm) sum += x * x; retur
 // She may hang up only on words like these. "وقفيها الأسبوع ده", about a reminder, once ended the talk.
 const OVER = /شكر|ثانك|ميرسي|متشكر|باي|سلام|خلاص|كفاي(?![ةه]?\s+(?:ال)?(?:لعب|[أا]غان|مزيكا|غنا|هزار|نكش|تنمر|مذاكر|[أا]سئل|فوازير|شغل))|كفا(?!ء|ي)|تصبح|نوم|[أاه]نام|بعدين|نكمل بكر|(?:[إاأ]?قفل|سكر|سيب)[يى]|هقفل|هسيب|همشي|ماشي(?:ة)? دلوقتي|روحي (?!قلبي)|[إا]نهي|وقفي(?!ها|ه(?=\s|$)|هم|\s+(?!كلام|بق[ىا]|خلاص|كده|شوي))|اسكتي|أشوفك|اشوفك|نتكلم تاني|في رعاي|thank|thx|bye|night|enough|that'?s all|that is all|later|done|stop|go to sleep|see you|talk to you|gotta go|have to go|close|end|hang up|gracias|adi[oó]s|hasta|chao|chau/i;
 
+// While she speaks only a voice reaches her. A knock, a cough or the rest of her own voice from the speaker made Gemini stop her
+// in the middle of a sentence, and she went on from another place (a call of 29 Dec). The same way as Over in elena_live.py, in pieces of 40 ms.
+class Over {
+  constructor() {
+    this.floor = 0.004;
+    this.least = 0.012; // quieter than this is no one speaking to her
+    this.echo = 0.05; // how much of her own voice comes back through the microphone
+    this.ring = [];
+    this.loud = [];
+    this.open = 0;
+    this.voiceAt = 0;
+    this.met = 0; // the first moments of her voice only show how much of it comes back in this room
+  }
+  // her: how loud she has just been. null when she is silent. Gives the pieces to send; an empty list means silence.
+  feed(pcm, level, her) {
+    const over = her !== null;
+    const mark = over ? Math.min(0.12, Math.max(this.least, this.floor * 3, this.echo * her * 2.2)) : Math.max(0.0045, this.floor * 3);
+    const voiced = level > mark;
+    if (level < this.floor) this.floor += (level - this.floor) * 0.2;
+    else if (!voiced) this.floor += (level - this.floor) * 0.004;
+    if (!over) {
+      if (voiced) this.voiceAt = Date.now();
+      this.ring = [];
+      this.loud = [];
+      this.open = voiced ? 6 : 0; // she may begin in the middle of their word
+      return [pcm];
+    }
+    if (!this.open && her > 0.02) {
+      const back = Math.min(0.6, level / her), first = this.met < 20;
+      this.echo += (back - this.echo) * (back > this.echo ? (first ? 0.4 : 0.05) : 0.01);
+      if (first) { this.met++; this.ring = []; return []; }
+    }
+    this.loud = [...this.loud, voiced].slice(-6);
+    if (voiced && (this.open || this.loud.filter(Boolean).length >= 4)) {
+      if (!this.open) this.opened = Date.now();
+      this.open = 7;
+    }
+    if (this.open) {
+      if (voiced) this.voiceAt = Date.now();
+      this.open--;
+      const whole = [...this.ring, pcm];
+      this.ring = [];
+      return whole;
+    }
+    this.ring = [...this.ring, pcm].slice(-10); // what came before it was surely a voice goes along, so no word loses its beginning
+    return [];
+  }
+  // It let something through and no words were in it: from now on it wants more.
+  nothing() {
+    this.least = Math.min(0.03, this.least * 1.4);
+    this.echo = Math.min(0.6, this.echo * 1.5);
+  }
+}
+const SILENCE = new ArrayBuffer(1280);
+
 class Call {
   constructor(ring) {
     this.ring = ring; // she called, and this is the answer
@@ -51,6 +106,9 @@ class Call {
     this.heard = this.said = "";
     this.fails = 0;
     this.herTurn = false;
+    this.over_her = new Over();
+    this.lead = 0.08;
+    this.told = { began: Date.now(), waits: [], cuts: 0, noise: 0, gaps: 0, lost: 0 }; // numbers only, for the log
     // Inside the tap, or iOS keeps the sound off.
     if (navigator.audioSession) navigator.audioSession.type = "play-and-record";
     this.audio = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
@@ -139,7 +197,20 @@ class Call {
   onMic({ pcm, level }) {
     this.micLevel = level;
     if (this.muted || (this.duet && (this.playing || this.herTurn))) return;
-    this.send({ realtimeInput: { audio: { data: toB64(pcm), mimeType: "audio/pcm;rate=16000" } } });
+    const out = this.over_her.feed(pcm, level, this.playing ? this.herLevel() : null);
+    for (const piece of out.length ? out : [SILENCE]) this.send({ realtimeInput: { audio: { data: toB64(piece), mimeType: "audio/pcm;rate=16000" } } });
+    const opened = this.over_her.opened;
+    if (opened && Date.now() - opened > 2500) {
+      this.over_her.opened = 0;
+      if (!this.heardAt || this.heardAt < opened) { this.told.noise++; this.over_her.nothing(); }
+    }
+  }
+
+  // How loud she was in the last moments: what comes back from a room comes a little later.
+  herLevel() {
+    const now = this.audio.currentTime;
+    this.lately = [...(this.lately ?? []), [...this.sources].find((p) => p.from <= now && now < p.from + p.long)?.level ?? 0].slice(-8);
+    return Math.max(...this.lately);
   }
 
   onMessage(m) {
@@ -156,20 +227,31 @@ class Call {
     // They speak over her: the note waits for the break a moment later. Without it she was without the hour and half herself after each break.
     if (ear.includes("START")) this.herTurn ? this.owed = true : this.note();
     else if (ear.includes("END")) this.owed = false;
-    for (const c of m.toolCall?.functionCalls ?? []) this.tool(c);
+    for (const c of m.toolCall?.functionCalls ?? []) { this.looking = true; this.tool(c); }
     const s = m.serverContent;
     if (!s) return;
     this.fails = 0;
-    if (s.interrupted) this.hush();
-    if (s.inputTranscription?.text) this.heard += s.inputTranscription.text;
+    if (s.interrupted) {
+      if (this.playing) this.told.cuts++;
+      this.hush();
+    }
+    if (s.inputTranscription?.text) { this.heard += s.inputTranscription.text; this.heardAt = Date.now(); }
     if (s.outputTranscription?.text) {
       this.said += s.outputTranscription.text;
       $("caption").textContent = this.said.slice(-170);
     }
-    for (const p of s.modelTurn?.parts ?? []) if (p.inlineData?.data) { this.herTurn = true; this.play(p.inlineData.data); }
+    for (const p of s.modelTurn?.parts ?? []) if (p.inlineData?.data) {
+      const wait = Date.now() - this.over_her.voiceAt;
+      if (!this.herTurn && !this.playing && this.heardAt && wait < 20_000) this.told.waits.push(Math.round(wait / 100) / 10);
+      this.play(p.inlineData.data);
+      this.herTurn = true;
+    }
     if (s.turnComplete || s.interrupted) {
       this.herTurn = this.noted = false;
-      if (this.owed) { this.owed = false; this.note(); }
+      if (this.owed) {
+        this.owed = false;
+        if (Date.now() - this.over_her.voiceAt < 700) this.note(); // beside a noise alone she answered the note itself: how long since the exam, twice
+      }
       const [user, reply] = [this.heard.trim(), this.said.trim()];
       this.heardLast = user || this.heardLast;
       this.heard = this.said = "";
@@ -232,7 +314,15 @@ class Call {
     node.playbackRate.value = this.faster;
     node.connect(this.way ?? this.audio.destination);
     const now = this.audio.currentTime;
-    if (this.playAt < now + 0.02) this.playAt = now + 0.08; // a little ahead, so a slow moment is not heard
+    if (this.playAt < now + 0.02) {
+      if (this.herTurn && this.playAt && !this.looking) { // the net was late in the middle of her answer: from now on she keeps more in hand
+        this.told.gaps++;
+        this.told.lost += now - this.playAt;
+        this.lead = Math.min(0.35, this.lead + 0.09);
+      }
+      this.looking = false;
+      this.playAt = now + this.lead; // a little ahead, so a slow moment is not heard
+    }
     node.start(this.playAt);
     const long = buffer.duration / this.faster;
     const piece = { node, from: this.playAt, long, level: levelOf(pcm) };
@@ -299,6 +389,10 @@ class Call {
   end(message) {
     if (this.over) return;
     this.over = true;
+    if (this.greeted) {
+      const t = this.told, o = this.over_her;
+      this.report(`talk of ${Math.round((Date.now() - t.began) / 1000)} s: answers after ${t.waits.slice(-30).join(" ")} s; stopped ${t.cuts}, noise ${t.noise}, gaps ${t.gaps} of ${t.lost.toFixed(1)} s; room ${o.floor.toFixed(4)}, back ${o.echo.toFixed(3)}, least ${o.least.toFixed(3)}`);
+    }
     clearInterval(this.ticker);
     clearTimeout(this.slow);
     this.ws?.close();
