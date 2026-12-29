@@ -2,7 +2,7 @@
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
-const VERSION = "18"; // the same as in version.txt and in the links of index.html
+const VERSION = "19"; // the same as in version.txt and in the links of index.html
 const NEARER = { 2: [1.045, 1], 3: [1.065, 1.7] }; // how much faster, how much of the colour below: the same numbers as in telegram-webhook
 const SHAPE_AT = [110, 190, 270, 460, 650, 950, 1140, 1640, 2350, 2820, 3380, 4040, 4840, 5800, 7000, 9000, 12000];
 const SHAPE_BY = [1.1, 0.3, -1.0, 0.6, 0.0, 1.6, 2.3, 2.6, 3.3, 2.7, 1.6, 0.1, -1.6, -3.0, -3.0, -1.5, 0.0];
@@ -38,6 +38,7 @@ function rest(message) {
 
 const toB64 = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer)));
 const fromB64 = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+const spoken = (said) => said.replace(/<[^>]*>?|\{[^}]*\}?/g, ""); // "<no speech>{pause}" is a silence written down
 const levelOf = (pcm) => { let sum = 0; for (const x of pcm) sum += x * x; return Math.sqrt(sum / (pcm.length || 1)) / 32768; };
 
 // She may hang up only on words like these. "وقفيها الأسبوع ده", about a reminder, once ended the talk.
@@ -97,6 +98,67 @@ class Over {
   }
 }
 const SILENCE = new ArrayBuffer(1280);
+
+// How much of a recording is really sung: the share of the voiced time on notes of a third of a second and longer (held in elena_voices.py). Talking has none.
+function held(pcm) {
+  const rate = 12000, x = new Float32Array(pcm.length >> 1);
+  for (let i = 0; i < x.length; i++) x[i] = (pcm[2 * i] + pcm[2 * i + 1]) / 2;
+  const size = 960, hop = 240, low = 24, high = 80, same = new Float32Array(high + 2), frame = new Float32Array(size), pitch = [];
+  const hann = Float32Array.from({ length: size }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (size - 1)));
+  const at = (lag) => { let sum = 0; for (let i = lag; i < size; i++) sum += frame[i] * frame[i - lag]; return sum; };
+  for (let from = 0; from + size < x.length; from += hop) {
+    for (let i = 0; i < size; i++) frame[i] = x[from + i] * hann[i];
+    const power = at(0);
+    if (Math.sqrt(power / size) < 250) { pitch.push(null); continue; }
+    let best = low;
+    for (let lag = low - 1; lag <= high + 1; lag++) { same[lag] = at(lag); if (lag >= low && lag <= high && same[lag] > same[best]) best = lag; }
+    if (same[best] <= 0.35 * power) { pitch.push(null); continue; }
+    const [a, b, c] = [same[best - 1], same[best], same[best + 1]], bend = a - 2 * b + c;
+    pitch.push(12 * Math.log2(rate / (best + (bend < 0 ? Math.max(-0.5, Math.min(0.5, (a - c) / (2 * bend))) : 0)) / 55));
+  }
+  const voiced = pitch.filter((p) => p !== null).length;
+  let notes = 0, note = [];
+  for (const p of [...pitch, null]) {
+    if (p === null || (note.length && Math.abs(p - [...note].sort((a, b) => a - b)[note.length >> 1]) > 0.8)) {
+      if (note.length >= 15) notes += note.length;
+      note = p === null ? [] : [p];
+    } else note.push(p);
+  }
+  return voiced > 25 ? notes / voiced : 0;
+}
+const letters = (t) => t.toLowerCase().replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/[^\p{L}\p{N}]/gu, "");
+
+// One take of her song. heard gets what has come so far, piece after piece.
+function songTake(token, setup, lines, heard) {
+  return new Promise((done) => {
+    const parts = [], ws = new WebSocket(`${LIVE}?access_token=${encodeURIComponent(token)}`);
+    let said = "", quiet;
+    const whole = () => {
+      const pcm = new Int16Array(parts.reduce((n, p) => n + p.length, 0));
+      let at = 0;
+      for (const p of parts) { pcm.set(p, at); at += p.length; }
+      return { pcm, said };
+    };
+    const finish = () => {
+      clearTimeout(limit); clearTimeout(quiet);
+      ws.onclose = ws.onmessage = null; ws.close();
+      done(whole());
+    };
+    const limit = setTimeout(finish, 30_000);
+    ws.binaryType = "arraybuffer";
+    ws.onopen = () => ws.send(JSON.stringify({ setup }));
+    ws.onclose = finish;
+    ws.onmessage = (e) => {
+      const m = JSON.parse(typeof e.data === "string" ? e.data : new TextDecoder().decode(e.data)), s = m.serverContent;
+      if (m.setupComplete) ws.send(JSON.stringify({ realtimeInput: { text: `Sing only these lines, once:\n${lines}` } }));
+      for (const p of s?.modelTurn?.parts ?? []) if (p.inlineData?.data) parts.push(new Int16Array(fromB64(p.inlineData.data).buffer));
+      said += s?.outputTranscription?.text ?? "";
+      if (s?.modelTurn && heard(whole, parts) === false) return finish();
+      if (s?.generationComplete) quiet = setTimeout(finish, 1000);
+      if (s?.turnComplete) finish();
+    };
+  });
+}
 
 class Call {
   constructor(ring) {
@@ -235,14 +297,16 @@ class Call {
       if (this.playing) this.told.cuts++;
       this.hush();
     }
+    if (s.inputTranscription?.text && this.song && !this.duet) { this.song = false; this.hush(); } // a word from them ends the song
     if (s.inputTranscription?.text) { this.heard += s.inputTranscription.text; this.heardAt = Date.now(); }
     if (s.outputTranscription?.text) {
       this.said += s.outputTranscription.text;
-      $("caption").textContent = this.said.slice(-170);
+      $("caption").textContent = spoken(this.said).slice(-170);
     }
     for (const p of s.modelTurn?.parts ?? []) if (p.inlineData?.data) {
       const wait = Date.now() - this.over_her.voiceAt;
       if (!this.herTurn && !this.playing && this.heardAt && wait < 20_000) this.told.waits.push(Math.round(wait / 100) / 10);
+      this.song = false;
       this.play(p.inlineData.data);
       this.herTurn = true;
     }
@@ -252,7 +316,7 @@ class Call {
         this.owed = false;
         if (Date.now() - this.over_her.voiceAt < 700) this.note(); // beside a noise alone she answered the note itself: how long since the exam, twice
       }
-      const [user, reply] = [this.heard.trim(), this.said.trim()];
+      const [user, reply] = [this.heard.trim(), spoken(this.said).trim()];
       this.heardLast = user || this.heardLast;
       this.heard = this.said = "";
       if (user && reply) cloud({ op: "save_turn", user, reply }).catch(() => {});
@@ -303,8 +367,8 @@ class Call {
 
   get playing() { return this.sources.size > 0; }
 
-  play(b64) {
-    const pcm = new Int16Array(fromB64(b64).buffer);
+  play(sound) {
+    const pcm = typeof sound === "string" ? new Int16Array(fromB64(sound).buffer) : sound;
     if (!pcm.length || this.over) return;
     const buffer = this.audio.createBuffer(1, pcm.length, 24000);
     const samples = buffer.getChannelData(0);
@@ -331,6 +395,58 @@ class Call {
     node.onended = () => this.sources.delete(piece);
   }
 
+  // The take that is really sung is the one they hear; two more when both came out spoken.
+  async sing({ lines, feeling, with_them }) {
+    lines = String(lines ?? "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 8).join("\n").slice(0, 600);
+    if (!lines) return "error: lines are the words to sing, one line under the other";
+    if (this.making || (this.song && this.playing)) return "sung: a song of yours is on already. Say nothing until it ends";
+    this.making = true;
+    const asked = this.heard.trim() || this.heardLast, count = lines.split("\n").length, words = lines.split(/\s+/).map(letters).filter((w) => w.length > 2);
+    const right = (said) => !letters(said) || words.some((w) => letters(said).includes(w)); // not a refusal, not other words
+    const begin = () => {
+      if (with_them) this.duet = true;
+      this.song = true;
+      this.looking = true;
+      $("caption").textContent = lines;
+      if (asked) cloud({ op: "save_turn", user: asked, reply: `♪ ${lines}` }).catch(() => {});
+    };
+    let best = { sung: 0 }, on = null;
+    try {
+      for (let round = 0; round < 2 && best.sung < 0.3 && !on && !this.over; round++) {
+        const { tokens, setup } = await cloud({ op: "sing", feeling }, 20_000);
+        const takes = tokens.map((t, me) => {
+          let given = 0, looked = 0;
+          return songTake(t, setup, lines, (whole, parts) => {
+            if (this.over || (on && on !== me + 1) || (on && !this.song)) return false; // another take is on, or a word of theirs ended it
+            if (!on) { // the first one that is surely sung is heard at once, while the rest of it is still coming
+              const long = parts.reduce((n, p) => n + p.length, 0) / 24000;
+              if (long < 3 || long - looked < 0.7 || this.playing) return;
+              looked = long;
+              const { pcm, said } = whole();
+              if (held(pcm) < 0.35 || !letters(said) || !right(said)) return;
+              on = me + 1;
+              begin();
+            }
+            while (given < parts.length) this.play(parts[given++]);
+          });
+        });
+        for (const { pcm, said } of await Promise.all(takes)) {
+          const seconds = pcm.length / 24000;
+          if (on || !right(said) || seconds < 1.2 * count || seconds > 9 * count + 5) continue;
+          const sung = held(pcm);
+          if (sung > best.sung) best = { sung, pcm };
+        }
+      }
+    } finally { this.making = false; }
+    if (on) return "sung: they hear it right now. Say nothing at all until they do";
+    if (best.sung < 0.12) return "not sung: the tune did not come out this time. Say so lightly in a few words, and try once more with shorter lines";
+    for (let i = 0; this.playing && i < 60; i++) await new Promise((done) => setTimeout(done, 100)); // her own words before it end first
+    if (this.over) return "sung";
+    begin();
+    for (let at = 0; at < best.pcm.length; at += 4800) this.play(best.pcm.slice(at, at + 4800));
+    return "sung: they hear it right now. Say nothing at all until they do";
+  }
+
   hush() {
     for (const { node } of this.sources) { node.onended = null; node.stop(); }
     this.sources.clear();
@@ -339,7 +455,7 @@ class Call {
 
   async tool({ id, name, args = {} }) {
     let result = "ok";
-    const quiet = name === "set_mood" || name === "end_conversation";
+    let quiet = name === "set_mood" || name === "end_conversation";
     if (name === "set_mood") document.body.dataset.mood = args.mood;
     else if (name === "end_conversation") {
       for (let i = 0; i < 8 && !this.heard.trim(); i++) await new Promise((done) => setTimeout(done, 100)); // their words may come a moment after her decision
@@ -348,7 +464,13 @@ class Call {
     }
     else if (name === "sing_together") {
       this.duet = Boolean(args.on);
-      if (this.duet) result = "ok: the owner's voice does not cut you off while you sing. Sing now, a few lines at a time.";
+      if (this.duet) result = "ok: now call sing with your line or two and with_them, no introduction and no question. If they were singing, come in right where they stopped; otherwise a first line or two.";
+    } else if (name === "sing") {
+      this.busy = (this.busy ?? 0) + 1;
+      try { result = await this.sing(args); } catch { result = "not sung: the tune did not come out this time. Say so lightly in a few words"; }
+      this.busy--;
+      quiet = result.startsWith("sung");
+      if (quiet) this.herTurn = false; // or, singing together, the microphone would stay closed after her line
     } else {
       this.busy = (this.busy ?? 0) + 1;
       try {
