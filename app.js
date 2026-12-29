@@ -2,7 +2,7 @@
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
-const VERSION = "19"; // the same as in version.txt and in the links of index.html
+const VERSION = "20"; // the same as in version.txt and in the links of index.html
 const NEARER = { 2: [1.045, 1], 3: [1.065, 1.7] }; // how much faster, how much of the colour below: the same numbers as in telegram-webhook
 const SHAPE_AT = [110, 190, 270, 460, 650, 950, 1140, 1640, 2350, 2820, 3380, 4040, 4840, 5800, 7000, 9000, 12000];
 const SHAPE_BY = [1.1, 0.3, -1.0, 0.6, 0.0, 1.6, 2.3, 2.6, 3.3, 2.7, 1.6, 0.1, -1.6, -3.0, -3.0, -1.5, 0.0];
@@ -125,6 +125,70 @@ function held(pcm) {
     } else note.push(p);
   }
   return voiced > 25 ? notes / voiced : 0;
+}
+// Her song with each held note moved to its place in the song's own key: in_tune in elena_voices.py. A third of them lay beside it.
+// Only played a trace faster or slower there, never more than a semitone, so the voice stays the same.
+function inTune(pcm) {
+  const RATE = 12000, HOP = 120, SIZE = 960, x = new Float32Array(pcm.length >> 1);
+  for (let i = 0; i < x.length; i++) x[i] = (pcm[2 * i] + pcm[2 * i + 1]) / 2;
+  const low = 17, high = 86, hann = Float32Array.from({ length: SIZE }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (SIZE - 1)));
+  const like = (f, lag) => { let sum = 0; for (let i = lag; i < SIZE; i++) sum += f[i] * f[i - lag]; return sum; };
+  const fade = Float32Array.from({ length: high + 4 }, (_, lag) => like(hann, lag) / like(hann, 0));
+  const frame = new Float32Array(SIZE), same = new Float32Array(high + 4), pitch = [];
+  for (let from = 0; from + SIZE < x.length; from += HOP) {
+    for (let i = 0; i < SIZE; i++) frame[i] = x[from + i] * hann[i];
+    const power = like(frame, 0);
+    if (Math.sqrt(power / SIZE) < 250) { pitch.push(null); continue; }
+    for (let lag = low - 2; lag < high + 3; lag++) same[lag] = like(frame, lag) / fade[lag];
+    const top = (a, b) => { let best = a; for (let i = a; i <= b; i++) if (same[i] > same[best]) best = i; return best; };
+    let lag = top(low, high);
+    for (const part of [4, 3, 2]) { // an octave or more too low: the shorter wave fits nearly as well
+      const near = Math.round(lag / part);
+      if (near > low + 1 && same[top(near - 1, near + 1)] > 0.88 * same[lag]) { lag = top(near - 1, near + 1); break; }
+    }
+    if (same[lag] <= 0.45 * power) { pitch.push(null); continue; }
+    const a = same[lag - 1], b = same[lag], c = same[lag + 1], bend = a - 2 * b + c;
+    pitch.push(12 * Math.log2(RATE / (lag + (bend < 0 ? Math.max(-0.5, Math.min(0.5, (a - c) / (2 * bend))) : 0)) / 55));
+  }
+  const middle = (list) => { const l = [...list].sort((a, b) => a - b); return l.length % 2 ? l[l.length >> 1] : (l[l.length / 2 - 1] + l[l.length / 2]) / 2; };
+  const sung = [];
+  let note = [];
+  [...pitch, null].forEach((p, i) => {
+    if (p === null || (note.length && Math.abs(p - middle(note.slice(-25))) > 0.8)) {
+      if (note.length >= 10) sung.push({ from: i - note.length, long: note.length, high: middle(note) });
+      note = p === null ? [] : [p];
+    } else note.push(p);
+  });
+  if (sung.length < 4) return pcm;
+  let best = { off: 9 };
+  for (const scale of [[0, 2, 4, 5, 7, 9, 11], [0, 2, 3, 5, 7, 8, 11]]) for (let home = 0; home < 12; home += 0.1) {
+    let off = 0, all = 0;
+    const away = sung.map((n) => {
+      let least = 9;
+      for (const step of scale) { const d = (((n.high - home - step + 6) % 12) + 12) % 12 - 6; if (Math.abs(d) < Math.abs(least)) least = d; }
+      const long = Math.min(n.long, 60);
+      off += Math.abs(least) * long; all += long;
+      return least;
+    });
+    if (off / all < best.off - 1e-9) best = { off: off / all, away };
+  }
+  const at = [], to = [];
+  sung.forEach((n, i) => { const move = -Math.max(-1, Math.min(1, best.away[i])); at.push(n.from + 3, n.from + n.long - 3); to.push(move, move); });
+  const curve = pitch.map((_, i) => {
+    let k = 0;
+    while (k < at.length && at[k] <= i) k++;
+    return k === 0 ? to[0] : k === at.length ? to[k - 1] : to[k - 1] + (to[k] - to[k - 1]) * (i - at[k - 1]) / (at[k] - at[k - 1]);
+  });
+  const smooth = curve.map((_, i) => { let sum = 0; for (let k = -4; k <= 4; k++) sum += curve[Math.max(0, Math.min(curve.length - 1, i + k))]; return sum / 9; });
+  const out = new Int16Array(Math.ceil(pcm.length * 1.07));
+  let n = 0;
+  for (let where = 1; where < pcm.length - 3 && n < out.length; n++) {
+    const i = Math.floor(where), t = where - i, a = pcm[i - 1], b = pcm[i], c = pcm[i + 1], d = pcm[i + 2];
+    out[n] = Math.max(-32768, Math.min(32767, b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)))));
+    const f = Math.max(0, Math.min(smooth.length - 1, (where - 960) / 240)), g = Math.floor(f);
+    where += 2 ** ((smooth[g] + ((smooth[g + 1] ?? smooth[g]) - smooth[g]) * (f - g)) / 12);
+  }
+  return out.subarray(0, n);
 }
 const letters = (t) => t.toLowerCase().replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/[^\p{L}\p{N}]/gu, "");
 
@@ -410,40 +474,29 @@ class Call {
       $("caption").textContent = lines;
       if (asked) cloud({ op: "save_turn", user: asked, reply: `♪ ${lines}` }).catch(() => {});
     };
-    let best = { sung: 0 }, on = null;
+    let best = { sung: 0 }, on = false;
     try {
       for (let round = 0; round < 2 && best.sung < 0.3 && !on && !this.over; round++) {
         const { tokens, setup } = await cloud({ op: "sing", feeling }, 20_000);
-        const takes = tokens.map((t, me) => {
-          let given = 0, looked = 0;
-          return songTake(t, setup, lines, (whole, parts) => {
-            if (this.over || (on && on !== me + 1) || (on && !this.song)) return false; // another take is on, or a word of theirs ended it
-            if (!on) { // the first one that is surely sung is heard at once, while the rest of it is still coming
-              const long = parts.reduce((n, p) => n + p.length, 0) / 24000;
-              if (long < 3 || long - looked < 0.7 || this.playing) return;
-              looked = long;
-              const { pcm, said } = whole();
-              if (held(pcm) < 0.35 || !letters(said) || !right(said)) return;
-              on = me + 1;
-              begin();
-            }
-            while (given < parts.length) this.play(parts[given++]);
-          });
-        });
-        for (const { pcm, said } of await Promise.all(takes)) {
-          const seconds = pcm.length / 24000;
-          if (on || !right(said) || seconds < 1.2 * count || seconds > 9 * count + 5) continue;
-          const sung = held(pcm);
-          if (sung > best.sung) best = { sung, pcm };
-        }
+        const took = ({ pcm, said }) => {
+          const seconds = pcm.length / 24000, sung = held(pcm);
+          return on || !right(said) || seconds < 1.2 * count || seconds > 9 * count + 5 ? 0 : sung;
+        };
+        const takes = tokens.map((t) => songTake(t, setup, lines, () => !(this.over || on)).then((take) => {
+          const sung = took(take);
+          if (sung > best.sung) best = { sung, pcm: take.pcm };
+          if (sung >= 0.35 && letters(take.said)) on = true; // the first whole one that is surely sung; the others stop
+        }));
+        await Promise.all(takes);
       }
     } finally { this.making = false; }
-    if (on) return "sung: they hear it right now. Say nothing at all until they do";
     if (best.sung < 0.12) return "not sung: the tune did not come out this time. Say so lightly in a few words, and try once more with shorter lines";
     for (let i = 0; this.playing && i < 60; i++) await new Promise((done) => setTimeout(done, 100)); // her own words before it end first
     if (this.over) return "sung";
+    let song = best.pcm;
+    try { song = inTune(song); } catch (e) { this.report(`tuning ${e.message}`); }
     begin();
-    for (let at = 0; at < best.pcm.length; at += 4800) this.play(best.pcm.slice(at, at + 4800));
+    for (let at = 0; at < song.length; at += 4800) this.play(song.slice(at, at + 4800));
     return "sung: they hear it right now. Say nothing at all until they do";
   }
 
