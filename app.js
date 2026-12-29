@@ -2,7 +2,7 @@
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
-const VERSION = "16"; // the same as in version.txt and in the links of index.html
+const VERSION = "17"; // the same as in version.txt and in the links of index.html
 const NEARER = { 2: [1.045, 1], 3: [1.065, 1.7] }; // how much faster, how much of the colour below: the same numbers as in telegram-webhook
 const SHAPE_AT = [110, 190, 270, 460, 650, 950, 1140, 1640, 2350, 2820, 3380, 4040, 4840, 5800, 7000, 9000, 12000];
 const SHAPE_BY = [1.1, 0.3, -1.0, 0.6, 0.0, 1.6, 2.3, 2.6, 3.3, 2.7, 1.6, 0.1, -1.6, -3.0, -3.0, -1.5, 0.0];
@@ -152,7 +152,10 @@ class Call {
     }
     if (m.sessionResumptionUpdate?.resumable) this.handle = m.sessionResumptionUpdate.newHandle;
     if (m.goAway) this.moving = true;
-    if (m.voiceActivity && JSON.stringify(m.voiceActivity).includes("START")) this.note();
+    const ear = m.voiceActivity ? JSON.stringify(m.voiceActivity) : "";
+    // They speak over her: the note waits for the break a moment later. Without it she was without the hour and half herself after each break.
+    if (ear.includes("START")) this.herTurn ? this.owed = true : this.note();
+    else if (ear.includes("END")) this.owed = false;
     for (const c of m.toolCall?.functionCalls ?? []) this.tool(c);
     const s = m.serverContent;
     if (!s) return;
@@ -166,6 +169,7 @@ class Call {
     for (const p of s.modelTurn?.parts ?? []) if (p.inlineData?.data) { this.herTurn = true; this.play(p.inlineData.data); }
     if (s.turnComplete || s.interrupted) {
       this.herTurn = this.noted = false;
+      if (this.owed) { this.owed = false; this.note(); }
       const [user, reply] = [this.heard.trim(), this.said.trim()];
       this.heardLast = user || this.heardLast;
       this.heard = this.said = "";
