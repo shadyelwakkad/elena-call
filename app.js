@@ -2,7 +2,7 @@
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
-const VERSION = "20"; // the same as in version.txt and in the links of index.html
+const VERSION = "21"; // the same as in version.txt and in the links of index.html
 const NEARER = { 2: [1.045, 1], 3: [1.065, 1.7] }; // how much faster, how much of the colour below: the same numbers as in telegram-webhook
 const SHAPE_AT = [110, 190, 270, 460, 650, 950, 1140, 1640, 2350, 2820, 3380, 4040, 4840, 5800, 7000, 9000, 12000];
 const SHAPE_BY = [1.1, 0.3, -1.0, 0.6, 0.0, 1.6, 2.3, 2.6, 3.3, 2.7, 1.6, 0.1, -1.6, -3.0, -3.0, -1.5, 0.0];
@@ -126,9 +126,8 @@ function held(pcm) {
   }
   return voiced > 25 ? notes / voiced : 0;
 }
-// Her song with each held note moved to its place in the song's own key: in_tune in elena_voices.py. A third of them lay beside it.
-// Only played a trace faster or slower there, never more than a semitone, so the voice stays the same.
-function inTune(pcm) {
+// The pitch of a recording every hundredth of a second, in semitones over 55 Hz; null where there is none (melody in elena_voices.py).
+function melody(pcm) {
   const RATE = 12000, HOP = 120, SIZE = 960, x = new Float32Array(pcm.length >> 1);
   for (let i = 0; i < x.length; i++) x[i] = (pcm[2 * i] + pcm[2 * i + 1]) / 2;
   const low = 17, high = 86, hann = Float32Array.from({ length: SIZE }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (SIZE - 1)));
@@ -150,16 +149,23 @@ function inTune(pcm) {
     const a = same[lag - 1], b = same[lag], c = same[lag + 1], bend = a - 2 * b + c;
     pitch.push(12 * Math.log2(RATE / (lag + (bend < 0 ? Math.max(-0.5, Math.min(0.5, (a - c) / (2 * bend))) : 0)) / 55));
   }
-  const middle = (list) => { const l = [...list].sort((a, b) => a - b); return l.length % 2 ? l[l.length >> 1] : (l[l.length / 2 - 1] + l[l.length / 2]) / 2; };
+  return pitch;
+}
+const middle = (list) => { const l = [...list].sort((a, b) => a - b); return l.length % 2 ? l[l.length >> 1] : (l[l.length / 2 - 1] + l[l.length / 2]) / 2; };
+// Each held note of them: where it begins, how long it is, how high.
+function notesOf(pitch, least) {
   const sung = [];
   let note = [];
   [...pitch, null].forEach((p, i) => {
     if (p === null || (note.length && Math.abs(p - middle(note.slice(-25))) > 0.8)) {
-      if (note.length >= 10) sung.push({ from: i - note.length, long: note.length, high: middle(note) });
+      if (note.length >= least) sung.push({ from: i - note.length, long: note.length, high: middle(note) });
       note = p === null ? [] : [p];
     } else note.push(p);
   });
-  if (sung.length < 4) return pcm;
+  return sung;
+}
+// How far each note lies from the key they fit best.
+function awayFromKey(sung) {
   let best = { off: 9 };
   for (const scale of [[0, 2, 4, 5, 7, 9, 11], [0, 2, 3, 5, 7, 8, 11]]) for (let home = 0; home < 12; home += 0.1) {
     let off = 0, all = 0;
@@ -172,23 +178,176 @@ function inTune(pcm) {
     });
     if (off / all < best.off - 1e-9) best = { off: off / all, away };
   }
-  const at = [], to = [];
-  sung.forEach((n, i) => { const move = -Math.max(-1, Math.min(1, best.away[i])); at.push(n.from + 3, n.from + n.long - 3); to.push(move, move); });
-  const curve = pitch.map((_, i) => {
-    let k = 0;
+  return best.away;
+}
+// A Fourier transform in place; the length is a power of two.
+function fourier(re, im, back) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+  }
+  for (let size = 2; size <= n; size *= 2) {
+    const half = size / 2, turn = (back ? 2 : -2) * Math.PI / size, c = new Float64Array(half), s = new Float64Array(half);
+    for (let k = 0; k < half; k++) { c[k] = Math.cos(turn * k); s[k] = Math.sin(turn * k); }
+    for (let from = 0; from < n; from += size) for (let k = 0; k < half; k++) {
+      const a = from + k, b = a + half, x = re[b] * c[k] - im[b] * s[k], y = re[b] * s[k] + im[b] * c[k];
+      re[b] = re[a] - x; im[b] = im[a] - y; re[a] += x; im[a] += y;
+    }
+  }
+  if (back) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+}
+const spectrum = (x, size) => { const re = new Float64Array(size), im = new Float64Array(size); re.set(x); fourier(re, im); return [re, im]; };
+const roomFor = (n) => 2 ** Math.ceil(Math.log2(n));
+// What lies between two pitches of a sound, with nothing moved in time. Two of them at once: a sound is real, so each gets its own half.
+function parts(x, one, two = one) {
+  const size = roomFor(x.length + 4800), [re, im] = spectrum(x, size), re2 = new Float64Array(size), im2 = new Float64Array(size);
+  const gain = ([low, high, steep = 2], f) => 1 / Math.sqrt((1 + (low / f) ** (2 * steep)) * (1 + (f / high) ** (2 * steep)));
+  for (let i = 0; i < size; i++) {
+    const f = Math.min(i, size - i) * 24000 / size + 1e-6, a = gain(one, f), b = one === two ? 0 : gain(two, f);
+    re2[i] = re[i] * a - im[i] * b; im2[i] = im[i] * a + re[i] * b;
+  }
+  fourier(re2, im2, true);
+  return [re2.subarray(0, x.length), im2.subarray(0, x.length)];
+}
+function loudness(x, size) {
+  const out = new Float64Array(x.length), left = size >> 1;
+  let sum = 0;
+  for (let i = 0; i < size - left - 1; i++) sum += (x[i] ?? 0) ** 2;
+  for (let i = 0; i < x.length; i++) { // from i - left to i + size - left - 1
+    const comes = i + size - left - 1, goes = i - left - 1;
+    if (comes < x.length) sum += x[comes] ** 2;
+    if (goes >= 0) sum -= x[goes] ** 2;
+    out[i] = Math.sqrt(Math.max(0, sum) / size);
+  }
+  return out;
+}
+const near = (list, share) => { const l = Float64Array.from(list).sort(), at = (l.length - 1) * share, i = Math.floor(at); return l[i] + ((l[i + 1] ?? l[i]) - l[i]) * (at - i); };
+function smooth(x, size) {
+  const k = Array.from({ length: size }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * (i + 1) / (size + 1))), all = k.reduce((a, b) => a + b), half = size >> 1;
+  return Float64Array.from(x, (_, i) => { let sum = 0; for (let n = 0; n < size; n++) sum += k[n] * x[Math.max(0, Math.min(x.length - 1, i + n - half))]; return sum / all; });
+}
+// A curve with a value every hundredth of a second, read at a sample.
+const along = (curve, f) => { f = Math.max(0, Math.min(curve.length - 1, f)); const g = Math.floor(f); return curve[g] + ((curve[g + 1] ?? curve[g]) - curve[g]) * (f - g); };
+
+// At an easy pace, and the last note of each line held longer, so that it melts away: drawn in elena_voices.py.
+function drawn(pcm, much = 1.55) {
+  const pitch = melody(pcm), sung = notesOf(pitch, 8);
+  const toned = pitch.filter((p) => p !== null).length, pace = Math.max(1, Math.min(1.35, sung.length / Math.max(1, toned / 100) / 2.2));
+  let slower = Float64Array.from(pitch, (p) => p === null ? 1 : pace);
+  sung.forEach((n, i) => {
+    const end = n.from + n.long;
+    if (n.long >= 22 && (sung[i + 1]?.from ?? pitch.length) - end > 18) slower.fill(Math.max(much, pace), n.from + 8, end - 6);
+  });
+  if (slower.every((s) => s < 1.03)) return pcm;
+  slower = smooth(slower, 9);
+  const hop = 480, size = 960, reach = 180, x = new Float64Array(pcm.length + 4800);
+  x.set(pcm);
+  const hann = Float64Array.from({ length: size }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / size)), out = new Float64Array(Math.ceil(x.length * Math.max(much, pace)) + 2 * size);
+  for (let i = 0; i < size; i++) out[i] = x[i] * (i < hop ? 1 : hann[i]);
+  let place = 0, before = 0, k = 1;
+  for (;; k++) {
+    const now = slower[Math.max(0, Math.min(slower.length - 1, Math.floor((before + hop) / 240) - 4))];
+    place += hop / now;
+    let at = Math.floor(place);
+    if (at + size + reach >= x.length) break;
+    if (Math.abs(now - 1) < 0.02 && Math.abs(before + hop - at) <= reach) at = before + hop; // nothing to change here: straight on
+    else {
+      const low = Math.max(0, at - reach);
+      let best = -Infinity, where = low;
+      for (let from = low; from <= at + reach; from++) {
+        let like = 0, power = 1;
+        for (let i = 0; i < hop; i++) { like += x[from + i] * x[before + hop + i]; power += x[from + i] ** 2; }
+        if (like / Math.sqrt(power) > best) { best = like / Math.sqrt(power); where = from; }
+      }
+      at = where;
+    }
+    for (let i = 0; i < size; i++) out[k * hop + i] += x[at + i] * hann[i];
+    before = at;
+  }
+  return Int16Array.from(out.subarray(0, k * hop + hop), (v) => Math.max(-32768, Math.min(32767, v)));
+}
+// The share of her notes that only say the one before again: more than a quarter, and it sounds recited.
+function chanted(pcm) {
+  const high = notesOf(melody(pcm), 8).map((n) => n.high);
+  return high.length > 5 ? high.slice(1).filter((h, i) => Math.abs(h - high[i]) < 0.7).length / (high.length - 1) : 1;
+}
+
+// Her song the way the owner picked: sung_well in elena_voices.py. Each held note in its place in the key, its wandering calmed, a late and uneven
+// tremble, line ends that swell and fade, light throat letters, warm, in a small room.
+function sungWell(pcm) {
+  pcm = drawn(pcm);
+  const pitch = melody(pcm), sung = notesOf(pitch, 8), n = pitch.length, clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+  if (sung.length < 4) return pcm;
+  let seed = pcm.length;
+  const chance = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; }, bell = () => Math.sqrt(-2 * Math.log(1 - chance())) * Math.cos(2 * Math.PI * chance());
+  const away = awayFromKey(sung).map((d) => -clamp(d, -1, 1)), at = [], to = [];
+  sung.forEach((s, i) => { at.push(s.from + 3, s.from + s.long - 4); to.push(away[i], away[i]); });
+  let k = 0;
+  const move = smooth(pitch.map((_, i) => {
     while (k < at.length && at[k] <= i) k++;
     return k === 0 ? to[0] : k === at.length ? to[k - 1] : to[k - 1] + (to[k] - to[k - 1]) * (i - at[k - 1]) / (at[k] - at[k - 1]);
+  }), 13), swell = new Float64Array(n).fill(1);
+  sung.forEach((s, i) => {
+    if (s.long <= 25) return;
+    const now = Array.from({ length: s.long }, (_, j) => pitch[s.from + j] + move[s.from + j]), slow = smooth(now, 21), rest = now.map((x, j) => x - slow[j]);
+    for (let j = 0; j < s.long; j++) move[s.from + j] -= 0.12 * clamp(Math.min(j, s.long - 1 - j) / 12, 0, 1) * clamp(slow[j] - s.high - away[i], -0.6, 0.6);
+    if (s.long <= 45) return;
+    const mean = rest.reduce((a, b) => a + b) / rest.length, wild = Math.sqrt(rest.reduce((a, b) => a + (b - mean) ** 2, 0) / rest.length);
+    const deep = Math.max(0, 0.13 + 0.05 * chance() - wild), quick = 5.3 + 0.35 * bell(), late = 0.28 + 0.12 * chance(), phase = 6 * chance(), last = (s.long - 1) / 100;
+    let drift = 0, turn = 0;
+    for (let j = 0; j < s.long; j++) {
+      const t = j / 100;
+      drift += 0.012 * bell();
+      turn += 2 * Math.PI * clamp(quick + drift + 0.5 * t / last, 4.7, 6.3) / 100;
+      const rise = clamp((t - late) / 0.55, 0, 1) ** 1.5 * clamp((s.long / 100 - t) / 0.12, 0, 1);
+      move[s.from + j] += rise * deep * (1 + 0.25 * Math.sin(4.4 * t + phase)) * Math.sin(turn);
+      swell[s.from + j] *= 1 + 0.05 * rise * Math.sin(turn + 1) + 0.1 * Math.sin(Math.PI * t / last);
+    }
   });
-  const smooth = curve.map((_, i) => { let sum = 0; for (let k = -4; k <= 4; k++) sum += curve[Math.max(0, Math.min(curve.length - 1, i + k))]; return sum / 9; });
-  const out = new Int16Array(Math.ceil(pcm.length * 1.07));
-  let n = 0;
-  for (let where = 1; where < pcm.length - 3 && n < out.length; n++) {
+  let song = new Float64Array(Math.ceil(pcm.length * 1.07)), long = 0;
+  for (let where = 1; where < pcm.length - 3 && long < song.length; long++) {
     const i = Math.floor(where), t = where - i, a = pcm[i - 1], b = pcm[i], c = pcm[i + 1], d = pcm[i + 2];
-    out[n] = Math.max(-32768, Math.min(32767, b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)))));
-    const f = Math.max(0, Math.min(smooth.length - 1, (where - 960) / 240)), g = Math.floor(f);
-    where += 2 ** ((smooth[g] + ((smooth[g + 1] ?? smooth[g]) - smooth[g]) * (f - g)) / 12);
+    song[long] = b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
+    where += 2 ** (along(move, (where - 960) / 240) / 12);
   }
-  return out.subarray(0, n);
+  song = song.subarray(0, long);
+  for (let i = 0; i < long; i++) song[i] *= along(swell, i / long * (n - 1));
+  song = parts(song, [110, 20000])[0];
+  const [warm, sharp] = parts(song, [180, 420, 1], [2600, 9000, 1]);
+  for (let i = 0; i < long; i++) song[i] += 0.2 * warm[i] - 0.22 * sharp[i];
+  const loud = loudness(song, 1200), usual = near(loud, 0.9) + 1;
+  for (let i = 0; i < long; i++) song[i] *= clamp((usual / Math.max(loud[i] + 1, usual * 0.12)) ** 0.18, 0.8, 1.4);
+  song = gentleThroat(song);
+  const whole = new Float64Array(long + 28800), hall = new Float64Array(45600);
+  whole.set(song);
+  for (let i = 0; i < hall.length; i++) { const t = i / 24000; hall[i] = bell() * Math.exp(-6.5 * t) * clamp((t - 0.022) / 0.03, 0, 1); }
+  const room = parts(hall, [220, 3800])[0], power = Math.sqrt(room.reduce((a, b) => a + b * b, 0)), size = roomFor(whole.length + hall.length);
+  const [re, im] = spectrum(whole, size), [re2, im2] = spectrum(room, size);
+  for (let i = 0; i < size; i++) { const r = re[i] * re2[i] - im[i] * im2[i]; im[i] = re[i] * im2[i] + im[i] * re2[i]; re[i] = r; }
+  fourier(re, im, true);
+  let top = 1;
+  for (let i = 0; i < whole.length; i++) { whole[i] += 0.08 * re[i] / power; top = Math.max(top, Math.abs(whole[i])); }
+  return Int16Array.from(whole, (x) => x * Math.min(1, 30000 / top));
+}
+
+// خ and ح lightly said, س and ش without their sharpness: gentle_throat in elena_voices.py.
+function gentleThroat(song) {
+  const THROAT = 0.055, HISS = 0.11, pitch = melody(Int16Array.from(song, (x) => Math.max(-32768, Math.min(32767, x)))), [low, high] = parts(song, [900, 3500, 4], [3500, 9000, 4]);
+  const usual = near(loudness(song, 960), 0.95), scrape = loudness(low, 480), hiss = loudness(high, 480), at = (i) => Math.min(i * 240 + 480, song.length - 1);
+  const rough = pitch.map((p, i) => p === null && scrape[at(i)] > THROAT * usual && scrape[at(i)] > 0.8 * hiss[at(i)]), gain = new Float64Array(pitch.length);
+  for (let i = 0; i < rough.length;) {
+    let j = i;
+    while (rough[j]) j++;
+    if (j - i >= 5 && j - i <= 40) gain.fill(1, Math.max(0, i - 1), j + 1);
+    i = Math.max(j, i + 1);
+  }
+  const much = smooth(gain, 5), both = parts(song, [900, 11000])[0], rubs = loudness(both, 240);
+  const soft = song.map((x, i) => { const m = along(much, (i - 480) / 240); return x - m * (1 - Math.min(1, THROAT * usual / (rubs[i] + 1))) * both[i] - 0.35 * m * (x - both[i]); });
+  const sharp = parts(soft, [3200, 11000])[0], cuts = loudness(sharp, 240);
+  return soft.map((x, i) => x - (1 - Math.min(1, HISS * usual / (cuts[i] + 1))) * sharp[i]);
 }
 const letters = (t) => t.toLowerCase().replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/[^\p{L}\p{N}]/gu, "");
 
@@ -494,7 +653,7 @@ class Call {
     for (let i = 0; this.playing && i < 60; i++) await new Promise((done) => setTimeout(done, 100)); // her own words before it end first
     if (this.over) return "sung";
     let song = best.pcm;
-    try { song = inTune(song); } catch (e) { this.report(`tuning ${e.message}`); }
+    try { song = sungWell(song); } catch (e) { this.report(`tuning ${e.message}`); }
     begin();
     for (let at = 0; at < song.length; at += 4800) this.play(song.slice(at, at + 4800));
     return "sung: they hear it right now. Say nothing at all until they do";
