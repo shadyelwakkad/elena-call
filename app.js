@@ -2,7 +2,7 @@
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
-const VERSION = "21"; // the same as in version.txt and in the links of index.html
+const VERSION = "22"; // the same as in version.txt and in the links of index.html
 const NEARER = { 2: [1.045, 1], 3: [1.065, 1.7] }; // how much faster, how much of the colour below: the same numbers as in telegram-webhook
 const SHAPE_AT = [110, 190, 270, 460, 650, 950, 1140, 1640, 2350, 2820, 3380, 4040, 4840, 5800, 7000, 9000, 12000];
 const SHAPE_BY = [1.1, 0.3, -1.0, 0.6, 0.0, 1.6, 2.3, 2.6, 3.3, 2.7, 1.6, 0.1, -1.6, -3.0, -3.0, -1.5, 0.0];
@@ -235,7 +235,7 @@ const along = (curve, f) => { f = Math.max(0, Math.min(curve.length - 1, f)); co
 // At an easy pace, and the last note of each line held longer, so that it melts away: drawn in elena_voices.py.
 function drawn(pcm, much = 1.55) {
   const pitch = melody(pcm), sung = notesOf(pitch, 8);
-  const toned = pitch.filter((p) => p !== null).length, pace = Math.max(1, Math.min(1.35, sung.length / Math.max(1, toned / 100) / 2.2));
+  const toned = pitch.filter((p) => p !== null).length, pace = Math.max(1, Math.min(1.35, sung.length / Math.max(1, toned / 100) / 2.8));
   let slower = Float64Array.from(pitch, (p) => p === null ? 1 : pace);
   sung.forEach((n, i) => {
     const end = n.from + n.long;
