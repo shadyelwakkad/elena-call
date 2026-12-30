@@ -1,8 +1,11 @@
+import { CallVoice, FarVoice } from "./far.js?v=26";
+
 // The call screen. It holds one key for this phone, given after the code from Telegram. Everything else stays in the cloud.
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
+const HOLD = 5000; // how long her first word may wait for the voice from the PC
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
-const VERSION = "25"; // the same as in version.txt and in the links of index.html
+const VERSION = "26"; // the same as in version.txt and in the links of index.html
 const NEARER = { 2: [1.045, 1], 3: [1.065, 1.7] }; // how much faster, how much of the colour below: the same numbers as in telegram-webhook
 const SHAPE_AT = [110, 190, 270, 460, 650, 950, 1140, 1640, 2350, 2820, 3380, 4040, 4840, 5800, 7000, 9000, 12000];
 const SHAPE_BY = [1.1, 0.3, -1.0, 0.6, 0.0, 1.6, 2.3, 2.6, 3.3, 2.7, 1.6, 0.1, -1.6, -3.0, -3.0, -1.5, 0.0];
@@ -452,6 +455,22 @@ class Ears {
   }
 }
 
+// The PC gets the voice ready while the page is only open, so that a call begins in it. Not used for two minutes, the PC is let go.
+const farVoice = () => new FarVoice((what, room) => cloud({ op: what, room }, 15_000));
+let ahead = null;
+function getReady() {
+  if (!keys || call || ahead || document.hidden) return;
+  const mine = ahead = farVoice();
+  mine.load().catch(() => mine.close());
+  setTimeout(() => letGo(mine), 120_000);
+}
+function letGo(one = ahead) { if (one && one === ahead) { ahead = null; one.close(); } }
+function readyVoice() {
+  const one = ahead;
+  ahead = null;
+  return one && (one.up || one.loading) ? one : farVoice();
+}
+
 class Call {
   constructor(ring) {
     this.ring = ring; // she called, and this is the answer
@@ -462,7 +481,9 @@ class Call {
     this.herTurn = false;
     this.over_her = new Over();
     this.ears = new Ears((sound, name) => cloud({ op: "who", call: this.ears.id, ...(name ? { name } : { audio: toB64(sound) }) }, 9000), (what) => this.heardWho(what));
-    this.lead = 0.08;
+    this.lead = this.ownLead = 0.08;
+    // Her Egyptian voice comes from the PC (far.js); her usual one is heard until it is there, and whenever the PC cannot.
+    this.voice = new CallVoice(readyVoice(), (sound) => this.play(sound), (samples, first) => this.playOwn(samples, first), (why) => this.report(`voice: ${why}`));
     this.told = { began: Date.now(), waits: [], cuts: 0, noise: 0, gaps: 0, lost: 0 }; // numbers only, for the log
     // Inside the tap, or iOS keeps the sound off.
     if (navigator.audioSession) navigator.audioSession.type = "play-and-record";
@@ -483,6 +504,7 @@ class Call {
     this.audio.createMediaStreamSource(this.stream).connect(this.mic);
     this.mic.connect(this.audio.destination); // silent, but Safari runs only what is connected
     this.stayAwake();
+    this.voice.begin();
     this.ticker = setInterval(() => this.tick(), 100);
     await this.connect();
   }
@@ -564,11 +586,23 @@ class Call {
     }
   }
 
+  // One voice from her first word on, if the PC has it ready soon; they may begin to speak meanwhile.
+  async greet() {
+    this.greeted = true;
+    for (const since = this.told.began; this.voice.loading && Date.now() - since < HOLD && !this.heard;) await new Promise((done) => setTimeout(done, 50));
+    if (!this.heard && !this.herTurn) this.send({ realtimeInput: { text: this.hello ?? HELLO } });
+  }
+
   // How loud she was in the last moments: what comes back from a room comes a little later.
   herLevel() {
     const now = this.audio.currentTime;
-    this.lately = [...(this.lately ?? []), [...this.sources].find((p) => p.from <= now && now < p.from + p.long)?.level ?? 0].slice(-8);
+    this.lately = [...(this.lately ?? []), this.levelNow(now)].slice(-8);
     return Math.max(...this.lately);
+  }
+
+  levelNow(now) {
+    const p = [...this.sources].find((one) => one.from <= now && now < one.from + one.long);
+    return p?.steps ? p.steps[Math.floor((now - p.from) * 10)] ?? 0 : p?.level ?? 0;
   }
 
   onMessage(m) {
@@ -576,7 +610,7 @@ class Call {
       this.ready = true;
       clearTimeout(this.slow);
       say("");
-      if (!this.greeted) { this.greeted = true; this.send({ realtimeInput: { text: this.hello ?? HELLO } }); }
+      if (!this.greeted) this.greet();
       return;
     }
     if (m.sessionResumptionUpdate?.resumable) this.handle = m.sessionResumptionUpdate.newHandle;
@@ -585,6 +619,7 @@ class Call {
     // They speak over her: the note waits for the break a moment later. Without it she was without the hour and half herself after each break.
     if (ear.includes("START")) this.herTurn ? this.owed = true : this.note();
     else if (ear.includes("END")) this.owed = false;
+    if (m.toolCall) this.voice.complete(); // what she said so far is heard while she looks
     for (const c of m.toolCall?.functionCalls ?? []) { this.looking = true; this.tool(c); }
     const s = m.serverContent;
     if (!s) return;
@@ -603,9 +638,10 @@ class Call {
       const wait = Date.now() - this.over_her.voiceAt;
       if (!this.herTurn && !this.playing && this.heardAt && wait < 20_000) this.told.waits.push(Math.round(wait / 100) / 10);
       this.song = false;
-      this.play(p.inlineData.data);
+      this.voice.sound(p.inlineData.data, () => Float32Array.from(new Int16Array(fromB64(p.inlineData.data).buffer), (v) => v / 32768), this.duet);
       this.herTurn = true;
     }
+    if (s.generationComplete || s.turnComplete) this.voice.complete();
     if (s.turnComplete || s.interrupted) {
       this.herTurn = this.noted = false;
       if (this.owed) {
@@ -627,9 +663,9 @@ class Call {
   // In a long call she copies her own last answers, each a little politer, and ends as an assistant. A word to herself beside theirs keeps her who she is.
   // Only when Gemini hears a voice begin: at any other moment it counts as words of theirs, and she answers it.
   note() {
-    if (this.stranger && (this.ears.who === "other" || this.isBack) && !(this.noted || this.herTurn || this.playing || this.busy || this.ending || this.duet)) return this.noteWho();
+    if (this.stranger && (this.ears.who === "other" || this.isBack) && !(this.noted || this.herTurn || this.speaking || this.busy || this.ending || this.duet)) return this.noteWho();
     const b = this.beside;
-    if (!b || this.noted || this.herTurn || this.playing || this.busy || this.ending || this.duet || this.reserved) return;
+    if (!b || this.noted || this.herTurn || this.speaking || this.busy || this.ending || this.duet || this.reserved) return;
     this.noted = true;
     const one = (list) => list[Math.floor(Math.random() * list.length)];
     // The hour where he is: Gemini gives her a clock on UTC, three hours behind his.
@@ -641,7 +677,7 @@ class Call {
   heardWho(what) {
     this.isBack = what === "back";
     this.noted = false;
-    if (!this.herTurn && !this.playing && Date.now() - this.over_her.voiceAt < 600) this.note();
+    if (!this.herTurn && !this.speaking && Date.now() - this.over_her.voiceAt < 600) this.note();
   }
   noteWho() {
     const s = this.stranger, { name, number } = this.ears, back = this.isBack;
@@ -683,6 +719,7 @@ class Call {
   }
 
   get playing() { return this.sources.size > 0; }
+  get speaking() { return this.playing || this.voice.coming; } // also while a piece of it is still on its way from the PC
 
   play(sound) {
     const pcm = typeof sound === "string" ? new Int16Array(fromB64(sound).buffer) : sound;
@@ -712,11 +749,33 @@ class Call {
     node.onended = () => this.sources.delete(piece);
   }
 
+  // Her Egyptian voice, just as the PC made it. True when nothing was left to hear before it came.
+  playOwn(samples, first) {
+    if (!samples.length || this.over) return false;
+    const buffer = this.audio.createBuffer(1, samples.length, 24000), node = this.audio.createBufferSource(), now = this.audio.currentTime;
+    buffer.getChannelData(0).set(samples);
+    node.buffer = buffer;
+    node.connect(this.audio.destination);
+    const dry = this.playAt < now + 0.02;
+    if (dry) {
+      if (!first && this.playAt) { this.told.gaps++; this.told.lost += now - this.playAt; this.ownLead = Math.min(0.6, this.ownLead + 0.12); }
+      this.playAt = now + this.ownLead;
+    }
+    this.looking = false;
+    node.start(this.playAt);
+    // In short steps, for the echo is compared with how loud she is just now.
+    const step = 2400, piece = { node, from: this.playAt, long: buffer.duration, level: 0, steps: Array.from({ length: Math.ceil(samples.length / step) }, (_, i) => levelOf(Int16Array.from(samples.subarray(i * step, (i + 1) * step), (v) => Math.max(-1, Math.min(1, v)) * 32767))) };
+    this.playAt += buffer.duration;
+    this.sources.add(piece);
+    node.onended = () => this.sources.delete(piece);
+    return dry && !first;
+  }
+
   // The take that is really sung is the one they hear; two more when both came out spoken.
   async sing({ lines, feeling, with_them }) {
     lines = String(lines ?? "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 8).join("\n").slice(0, 600);
     if (!lines) return "error: lines are the words to sing, one line under the other";
-    if (this.making || (this.song && this.playing)) return "sung: a song of yours is on already. Say nothing until it ends";
+    if (this.making || (this.song && this.speaking)) return "sung: a song of yours is on already. Say nothing until it ends";
     this.making = true;
     const asked = this.heard.trim() || this.heardLast, count = lines.split("\n").length, words = lines.split(/\s+/).map(letters).filter((w) => w.length > 2);
     const right = (said) => !letters(said) || words.some((w) => letters(said).includes(w)); // not a refusal, not other words
@@ -744,7 +803,7 @@ class Call {
       }
     } finally { this.making = false; }
     if (best.sung < 0.12) return "not sung: the tune did not come out this time. Say so lightly in a few words, and try once more with shorter lines";
-    for (let i = 0; this.playing && i < 60; i++) await new Promise((done) => setTimeout(done, 100)); // her own words before it end first
+    for (let i = 0; this.speaking && i < 60; i++) await new Promise((done) => setTimeout(done, 100)); // her own words before it end first
     if (this.over) return "sung";
     let song = best.pcm;
     try { song = sungWell(song); } catch (e) { this.report(`tuning ${e.message}`); }
@@ -754,6 +813,7 @@ class Call {
   }
 
   hush() {
+    this.voice.drop();
     for (const { node } of this.sources) { node.onended = null; node.stop(); }
     this.sources.clear();
     this.playAt = 0;
@@ -810,11 +870,11 @@ class Call {
 
   tick() {
     const now = this.audio.currentTime;
-    const speaking = [...this.sources].find((p) => p.from <= now && now < p.from + p.long);
-    const level = speaking ? speaking.level * 4 : this.muted ? 0 : (this.micLevel ?? 0) * 3;
+    const hers = this.levelNow(now);
+    const level = hers ? hers * 4 : this.muted ? 0 : (this.micLevel ?? 0) * 3;
     $("light").style.setProperty("--level", Math.min(1, level).toFixed(2));
     document.body.dataset.state = !this.ready || this.busy ? "wait" : "talk";
-    const settled = !this.playing && !this.herTurn;
+    const settled = !this.speaking && !this.herTurn;
     if (this.ending && ((settled && Date.now() - this.ending > 800) || Date.now() - this.ending > 12_000)) return this.end();
     if (this.moving && settled && !this.busy) { this.moving = false; this.again(); }
   }
@@ -836,11 +896,12 @@ class Call {
     this.over = true;
     if (this.greeted) {
       const t = this.told, o = this.over_her;
-      this.report(`talk of ${Math.round((Date.now() - t.began) / 1000)} s: answers after ${t.waits.slice(-30).join(" ")} s; stopped ${t.cuts}, noise ${t.noise}, gaps ${t.gaps} of ${t.lost.toFixed(1)} s; room ${o.floor.toFixed(4)}, back ${o.echo.toFixed(3)}, least ${o.least.toFixed(3)}`);
+      this.report(`talk of ${Math.round((Date.now() - t.began) / 1000)} s: answers after ${t.waits.slice(-30).join(" ")} s; stopped ${t.cuts}, noise ${t.noise}, gaps ${t.gaps} of ${t.lost.toFixed(1)} s; room ${o.floor.toFixed(4)}, back ${o.echo.toFixed(3)}, least ${o.least.toFixed(3)}; own voice ${this.voice.delays.length} times, after ${this.voice.delays.slice(-12).map((d) => d.toFixed(1)).join(" ")} s${this.voice.missed ? `, missed: ${this.voice.missed}` : ""}`);
     }
     clearInterval(this.ticker);
     clearTimeout(this.slow);
     this.ws?.close();
+    this.voice.end();
     this.hush();
     this.release();
     call = null;
@@ -1103,7 +1164,7 @@ async function loadControl() {
 $("manage").onclick = () => { $("control").showModal(); loadControl(); };
 $("control-close").onclick = () => { $("control").close(); if (!keys) rest(); };
 
-document.addEventListener("visibilitychange", () => { if (!document.hidden) call ? call.back() : (lookForRing(), renew()); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) letGo(); else call ? call.back() : (lookForRing(), renew(), getReady()); });
 window.addEventListener("online", () => call?.back());
 
 let waiting = 0;
@@ -1128,3 +1189,4 @@ if (keys && onHome && pushing() && window.Notification?.permission === "granted"
 }
 lookForRing();
 renew();
+getReady();
