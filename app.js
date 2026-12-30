@@ -2,7 +2,7 @@
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
-const VERSION = "23"; // the same as in version.txt and in the links of index.html
+const VERSION = "24"; // the same as in version.txt and in the links of index.html
 const NEARER = { 2: [1.045, 1], 3: [1.065, 1.7] }; // how much faster, how much of the colour below: the same numbers as in telegram-webhook
 const SHAPE_AT = [110, 190, 270, 460, 650, 950, 1140, 1640, 2350, 2820, 3380, 4040, 4840, 5800, 7000, 9000, 12000];
 const SHAPE_BY = [1.1, 0.3, -1.0, 0.6, 0.0, 1.6, 2.3, 2.6, 3.3, 2.7, 1.6, 0.1, -1.6, -3.0, -3.0, -1.5, 0.0];
@@ -446,7 +446,7 @@ class Ears {
     this.ask(null, name).catch(() => {});
   }
   // Before something that is only the owner's: the answer about this very sentence, if it is on its way.
-  async settled(ms = 2000) {
+  async settled(ms = 3500) {
     if (this.waiting && this.sure !== this.began) await Promise.race([this.waiting, new Promise((done) => setTimeout(done, ms))]);
     return this.who;
   }
@@ -776,9 +776,10 @@ class Call {
         else e.who = "owner";
       } else if (named) {
         if (this.canHear) {
-          await e.settled(3000);
-          if (e.who === "other") e.call_it(named);
-          else e.coming = named; // the owner said who comes now
+          e.settled(6000).then(() => { // she answers them meanwhile
+            if (e.who === "other") e.call_it(named);
+            else e.coming = named; // the owner said who comes now
+          });
         } else { e.who = "other"; e.name = named; }
       } else if (!this.canHear) e.who = "other";
       if (result === "ok") result = "noted. Now answer what was just said to you, out loud, without a word about this";
@@ -796,7 +797,7 @@ class Call {
       this.busy = (this.busy ?? 0) + 1;
       try {
         if (/shutdown|restart|power/.test(args.action ?? "")) for (let i = 0; i < 8 && !this.heard.trim(); i++) await new Promise((done) => setTimeout(done, 100)); // their own words are the yes
-        const who = await this.ears.settled();
+        const who = /^(web_search|convert_money|how_long|company|read_link|set_mood)$/.test(name) ? this.ears.who : await this.ears.settled(); // those are for anybody
         result = (await cloud({ op: "tool", name, args, guest: who === "other", said: this.heard || this.heardLast || "" })).text;
         if (name === "mode") this.reserved = args.name !== "off"; // a mode has a manner of its own
         if (name === "company") this.reserved = args.here !== false; // and so has she with others in the room
