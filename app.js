@@ -2,7 +2,7 @@
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
-const VERSION = "22"; // the same as in version.txt and in the links of index.html
+const VERSION = "23"; // the same as in version.txt and in the links of index.html
 const NEARER = { 2: [1.045, 1], 3: [1.065, 1.7] }; // how much faster, how much of the colour below: the same numbers as in telegram-webhook
 const SHAPE_AT = [110, 190, 270, 460, 650, 950, 1140, 1640, 2350, 2820, 3380, 4040, 4840, 5800, 7000, 9000, 12000];
 const SHAPE_BY = [1.1, 0.3, -1.0, 0.6, 0.0, 1.6, 2.3, 2.6, 3.3, 2.7, 1.6, 0.1, -1.6, -3.0, -3.0, -1.5, 0.0];
@@ -36,7 +36,12 @@ function rest(message) {
   say(message ?? (keys ? "مستنياك" : "نتوصل مرة واحدة بس، بكود على تليجرام"));
 }
 
-const toB64 = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer)));
+const toB64 = (buffer) => {
+  const bytes = new Uint8Array(buffer);
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 8192) out += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(out);
+};
 const fromB64 = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 const spoken = (said) => said.replace(/<[^>]*>?|\{[^}]*\}?/g, ""); // "<no speech>{pause}" is a silence written down
 const levelOf = (pcm) => { let sum = 0; for (const x of pcm) sum += x * x; return Math.sqrt(sum / (pcm.length || 1)) / 32768; };
@@ -76,8 +81,8 @@ class Over {
       this.echo += (back - this.echo) * (back > this.echo ? (first ? 0.4 : 0.05) : 0.01);
       if (first) { this.met++; this.ring = []; return []; }
     }
-    this.loud = [...this.loud, voiced].slice(-6);
-    if (voiced && (this.open || this.loud.filter(Boolean).length >= 4)) {
+    this.loud = [...this.loud, voiced].slice(-10);
+    if (voiced && (this.open || this.loud.filter(Boolean).length >= 7) /* a third of a second: with people around she was stopped eleven times in two minutes */) {
       if (!this.open) this.opened = Date.now();
       this.open = 7;
     }
@@ -88,7 +93,7 @@ class Over {
       this.ring = [];
       return whole;
     }
-    this.ring = [...this.ring, pcm].slice(-10); // what came before it was surely a voice goes along, so no word loses its beginning
+    this.ring = [...this.ring, pcm].slice(-16); // what came before it was surely a voice goes along, so no word loses its beginning
     return [];
   }
   // It let something through and no words were in it: from now on it wants more.
@@ -383,6 +388,70 @@ function songTake(token, setup, lines, heard) {
   });
 }
 
+// Whose voice it is. The phone has no voiceprint, so a sentence goes to the computer that has it, and only the answer comes back.
+// Never while she speaks: her own voice would be in it.
+class Ears {
+  constructor(ask, told) {
+    this.ask = ask; // (sound) => { who, number, name }
+    this.told = told; // (what changed)
+    this.id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (x) => x.toString(16).padStart(2, "0")).join("");
+    this.who = ""; // "", owner or other
+    this.name = "";
+    this.words = [];
+    this.asked = 0;
+    this.last = 0;
+    this.sure = 0; // the sentence that was surely the owner's
+    this.began = 0; // this sentence
+    this.coming = ""; // a name that was said before its voice was heard
+  }
+  // One piece of 40 ms, and whether a voice is in it.
+  hear(pcm, voiced, now = Date.now()) {
+    if (voiced) {
+      if (now - this.last > 1200) { this.words = []; this.asked = 0; this.began = now; }
+      this.last = now;
+    }
+    const quiet = now - this.last;
+    if (quiet > 200) {
+      if (quiet > 480 && this.words.length > 32 && this.words.length > this.asked * 1.5) this.check(); // the whole sentence says more than its beginning
+      return;
+    }
+    if (this.words.length < 150) this.words.push(pcm); // six seconds
+    if (!this.asked && this.words.length >= 45) this.check(); // early, so that the answer is there before hers begins
+  }
+  check() {
+    this.asked = this.words.length;
+    const whole = new Uint8Array(this.words.reduce((n, p) => n + p.byteLength, 0));
+    let at = 0;
+    for (const p of this.words) { whole.set(new Uint8Array(p), at); at += p.byteLength; }
+    const began = this.began, mine = this.waiting = this.ask(whole.buffer).then((r) => this.know(r, began), () => {}).finally(() => { if (this.waiting === mine) this.waiting = null; });
+  }
+  know({ who, number, name } = {}, began = 0) {
+    if (who === "owner") {
+      this.sure = began;
+      const back = this.who === "other";
+      this.who = "owner"; this.name = ""; this.number = 0;
+      if (back) this.told("back");
+    } else if (who === "other") {
+      const fresh = this.who !== "other" || this.number !== number;
+      this.who = "other"; this.sure = 0; this.number = number;
+      this.name = name || (fresh ? this.coming : this.name);
+      if (!name && this.name && this.name === this.coming) this.call_it(this.name);
+      this.coming = "";
+      if (fresh) this.told("other");
+    }
+  }
+  // So that the computer knows the voice by its name for the rest of the day.
+  call_it(name) {
+    this.name = name;
+    this.ask(null, name).catch(() => {});
+  }
+  // Before something that is only the owner's: the answer about this very sentence, if it is on its way.
+  async settled(ms = 2000) {
+    if (this.waiting && this.sure !== this.began) await Promise.race([this.waiting, new Promise((done) => setTimeout(done, ms))]);
+    return this.who;
+  }
+}
+
 class Call {
   constructor(ring) {
     this.ring = ring; // she called, and this is the answer
@@ -392,6 +461,7 @@ class Call {
     this.fails = 0;
     this.herTurn = false;
     this.over_her = new Over();
+    this.ears = new Ears((sound, name) => cloud({ op: "who", call: this.ears.id, ...(name ? { name } : { audio: toB64(sound) }) }, 9000), (what) => this.heardWho(what));
     this.lead = 0.08;
     this.told = { began: Date.now(), waits: [], cuts: 0, noise: 0, gaps: 0, lost: 0 }; // numbers only, for the log
     // Inside the tap, or iOS keeps the sound off.
@@ -443,8 +513,10 @@ class Call {
   async connect() {
     this.ready = false;
     this.moving = false;
-    const { token, setup, hello, beside, near } = await cloud({ op: "start", handle: this.handle, ring: this.ring }, 25_000);
+    const { token, setup, hello, beside, near, ears, stranger } = await cloud({ op: "start", handle: this.handle, ring: this.ring }, 25_000);
     this.beside = beside;
+    this.canHear = ears; // a computer with the voiceprint is on
+    this.stranger = stranger;
     this.shape(NEARER[near]);
     this.ring = undefined;
     this.hello ??= hello;
@@ -483,6 +555,7 @@ class Call {
     this.micLevel = level;
     if (this.muted || (this.duet && (this.playing || this.herTurn))) return;
     const out = this.over_her.feed(pcm, level, this.playing ? this.herLevel() : null);
+    if (this.canHear && !this.playing && !this.duet) this.ears.hear(pcm, Date.now() - this.over_her.voiceAt < 5);
     for (const piece of out.length ? out : [SILENCE]) this.send({ realtimeInput: { audio: { data: toB64(piece), mimeType: "audio/pcm;rate=16000" } } });
     const opened = this.over_her.opened;
     if (opened && Date.now() - opened > 2500) {
@@ -542,13 +615,19 @@ class Call {
       const [user, reply] = [this.heard.trim(), spoken(this.said).trim()];
       this.heardLast = user || this.heardLast;
       this.heard = this.said = "";
-      if (user && reply) cloud({ op: "save_turn", user, reply }).catch(() => {});
+      if (user && reply) this.keep(user, reply);
     }
+  }
+
+  // Only the owner's own talk goes into her memory of him.
+  async keep(user, reply) {
+    if (await this.ears.settled(6000) !== "other") cloud({ op: "save_turn", user, reply }).catch(() => {});
   }
 
   // In a long call she copies her own last answers, each a little politer, and ends as an assistant. A word to herself beside theirs keeps her who she is.
   // Only when Gemini hears a voice begin: at any other moment it counts as words of theirs, and she answers it.
   note() {
+    if (this.stranger && (this.ears.who === "other" || this.isBack) && !(this.noted || this.herTurn || this.playing || this.busy || this.ending || this.duet)) return this.noteWho();
     const b = this.beside;
     if (!b || this.noted || this.herTurn || this.playing || this.busy || this.ending || this.duet || this.reserved) return;
     this.noted = true;
@@ -556,6 +635,21 @@ class Call {
     // The hour where he is: Gemini gives her a clock on UTC, three hours behind his.
     const clock = b.clock ? `\n${b.clock.say.replace("NOW", new Date(Date.now() + b.clock.ahead * 60_000).toISOString().slice(0, 16).replace("T", " "))}` : "";
     this.send({ realtimeInput: { text: b.base.replace("WAY", one(b.ways)).replace("LOW", one(b.low)) + clock } });
+  }
+
+  // Somebody else took the phone, or the owner is back. While they are still speaking it goes beside their words at once, otherwise with their next ones.
+  heardWho(what) {
+    this.isBack = what === "back";
+    this.noted = false;
+    if (!this.herTurn && !this.playing && Date.now() - this.over_her.voiceAt < 600) this.note();
+  }
+  noteWho() {
+    const s = this.stranger, { name, number } = this.ears, back = this.isBack;
+    this.noted = true;
+    this.isBack = false;
+    const who = name ? `اسمه ${name}` : number > 1 ? `ده صوت رقم ${number} غير شادي في المكالمة، لو لسه ماعرفتيش اسمه اسأليه مرة واحدة` : "لو لسه ماعرفتيش اسمه اسأليه مرة واحدة مين معاكي";
+    const clock = s.clock ? `\n${s.clock.say.replace("NOW", new Date(Date.now() + s.clock.ahead * 60_000).toISOString().slice(0, 16).replace("T", " "))}` : "";
+    this.send({ realtimeInput: { text: (back ? s.back : s.note.replace("WHO", who)) + clock } });
   }
 
   // The voice they chose: played a little faster and with other colours, as on the computers.
@@ -631,7 +725,7 @@ class Call {
       this.song = true;
       this.looking = true;
       $("caption").textContent = lines;
-      if (asked) cloud({ op: "save_turn", user: asked, reply: `♪ ${lines}` }).catch(() => {});
+      if (asked) this.keep(asked, `♪ ${lines}`);
     };
     let best = { sung: 0 }, on = false;
     try {
@@ -674,6 +768,21 @@ class Call {
       if (OVER.test(this.heard || this.heardLast || "")) this.ending = Date.now();
       else result = "not ended: they did not thank you, stop or say goodbye. The talk stays open. Say nothing about this";
     }
+    else if (name === "person_here") {
+      const e = this.ears, named = String(args.name ?? "").trim();
+      if (args.owner) {
+        // Where voices are checked only his voice brings the owner back, not a word.
+        if (this.canHear && e.who === "other") result = "noted, but the voice is still somebody else's: go on as with a guest until a word to yourself says that he is back";
+        else e.who = "owner";
+      } else if (named) {
+        if (this.canHear) {
+          await e.settled(3000);
+          if (e.who === "other") e.call_it(named);
+          else e.coming = named; // the owner said who comes now
+        } else { e.who = "other"; e.name = named; }
+      } else if (!this.canHear) e.who = "other";
+      if (result === "ok") result = "noted. Now answer what was just said to you, out loud, without a word about this";
+    }
     else if (name === "sing_together") {
       this.duet = Boolean(args.on);
       if (this.duet) result = "ok: now call sing with your line or two and with_them, no introduction and no question. If they were singing, come in right where they stopped; otherwise a first line or two.";
@@ -687,7 +796,8 @@ class Call {
       this.busy = (this.busy ?? 0) + 1;
       try {
         if (/shutdown|restart|power/.test(args.action ?? "")) for (let i = 0; i < 8 && !this.heard.trim(); i++) await new Promise((done) => setTimeout(done, 100)); // their own words are the yes
-        result = (await cloud({ op: "tool", name, args, said: this.heard || this.heardLast || "" })).text;
+        const who = await this.ears.settled();
+        result = (await cloud({ op: "tool", name, args, guest: who === "other", said: this.heard || this.heardLast || "" })).text;
         if (name === "mode") this.reserved = args.name !== "off"; // a mode has a manner of its own
         if (name === "company") this.reserved = args.here !== false; // and so has she with others in the room
         if (name === "wake_me" && args.action === "set" && result.startsWith("saved")) alarmWaiting(true);
