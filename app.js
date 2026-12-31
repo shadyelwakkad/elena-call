@@ -1,11 +1,11 @@
-import { CallVoice, FarVoice } from "./far.js?v=26";
+import { CallVoice, FarVoice } from "./far.js?v=27";
 
 // The call screen. It holds one key for this phone, given after the code from Telegram. Everything else stays in the cloud.
 const CLOUD = "https://uamcausuvpfbydznqauh.supabase.co/functions/v1/phone-call";
 const LIVE = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"; // the door for one-time tokens
 const HOLD = 5000; // how long her first word may wait for the voice from the PC
 const HELLO = "[The owner has just called you from their iPhone. Pick up like a close friend would, in a few words, and wait.]";
-const VERSION = "26"; // the same as in version.txt and in the links of index.html
+const VERSION = "27"; // the same as in version.txt and in the links of index.html
 const NEARER = { 2: [1.045, 1], 3: [1.065, 1.7] }; // how much faster, how much of the colour below: the same numbers as in telegram-webhook
 const SHAPE_AT = [110, 190, 270, 460, 650, 950, 1140, 1640, 2350, 2820, 3380, 4040, 4840, 5800, 7000, 9000, 12000];
 const SHAPE_BY = [1.1, 0.3, -1.0, 0.6, 0.0, 1.6, 2.3, 2.6, 3.3, 2.7, 1.6, 0.1, -1.6, -3.0, -3.0, -1.5, 0.0];
@@ -428,7 +428,8 @@ class Ears {
     for (const p of this.words) { whole.set(new Uint8Array(p), at); at += p.byteLength; }
     const began = this.began, mine = this.waiting = this.ask(whole.buffer).then((r) => this.know(r, began), () => {}).finally(() => { if (this.waiting === mine) this.waiting = null; });
   }
-  know({ who, number, name } = {}, began = 0) {
+  know({ who, number, name, kind } = {}, began = 0) {
+    if (who === "other") this.kind = kind || (number === this.number ? this.kind : ""); // man or woman, by the voice
     if (who === "owner") {
       this.sure = began;
       const back = this.who === "other";
@@ -480,7 +481,7 @@ class Call {
     this.fails = 0;
     this.herTurn = false;
     this.over_her = new Over();
-    this.ears = new Ears((sound, name) => cloud({ op: "who", call: this.ears.id, ...(name ? { name } : { audio: toB64(sound) }) }, 9000), (what) => this.heardWho(what));
+    this.ears = new Ears((sound, name) => cloud({ op: "who", call: this.ears.id, ...(name ? { name } : { audio: toB64(sound), words: this.heard || this.heardLast || "" }) }, 9000), (what) => this.heardWho(what));
     this.lead = this.ownLead = 0.08;
     // Her Egyptian voice comes from the PC (far.js); her usual one is heard until it is there, and whenever the PC cannot.
     this.voice = new CallVoice(readyVoice(), (sound) => this.play(sound), (samples, first) => this.playOwn(samples, first), (why) => this.report(`voice: ${why}`));
@@ -685,7 +686,7 @@ class Call {
     this.isBack = false;
     const who = name ? `اسمه ${name}` : number > 1 ? `ده صوت رقم ${number} غير شادي في المكالمة، لو لسه ماعرفتيش اسمه اسأليه مرة واحدة` : "لو لسه ماعرفتيش اسمه اسأليه مرة واحدة مين معاكي";
     const clock = s.clock ? `\n${s.clock.say.replace("NOW", new Date(Date.now() + s.clock.ahead * 60_000).toISOString().slice(0, 16).replace("T", " "))}` : "";
-    this.send({ realtimeInput: { text: (back ? s.back : s.note.replace("WHO", who)) + clock } });
+    this.send({ realtimeInput: { text: (back ? s.back : s.note.replace("WHO", who) + (s.kinds?.[this.ears.kind] ?? "")) + clock } });
   }
 
   // The voice they chose: played a little faster and with other colours, as on the computers.
